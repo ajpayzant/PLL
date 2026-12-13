@@ -118,7 +118,7 @@ if selected_team:
         summary = season_df.iloc[0] if len(season_df) else pd.Series(dtype="object")
         subtitle = f"{selected_context} Season | Games: {fmt_value(summary.get('games', np.nan), 0)} | Record: {fmt_value(summary.get('wins', np.nan), 0)}-{fmt_value(summary.get('losses', np.nan), 0)}"
 
-    profile_header(selected_team, subtitle)
+    profile_header(selected_team, subtitle, team=selected_team)
 
     # ------------------------------------------------------------------
     # LEAGUE CONTEXT

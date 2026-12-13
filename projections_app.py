@@ -27,6 +27,8 @@ from pll import store, ui
 
 st.set_page_config(page_title="PLL Projections", page_icon="🥍", layout="wide")
 ui.setup()
+from pll import brand  # noqa: E402
+brand.sidebar_logo()
 PROJ, ACT, MUTED = "#2a78d6", "#eb6834", "#8a8984"
 N_SIMS = int(os.environ.get("PLL_SIMS", "10000"))
 ROOT = Path(__file__).resolve().parent
@@ -297,6 +299,9 @@ def show(t: pd.DataFrame, view: str | None = None, height="auto"):
     cfg["Team"] = st.column_config.TextColumn("Team", width=50, pinned=True)
     cfg["Pos"] = st.column_config.TextColumn("Pos", width=52, pinned=True, help=POS_HELP)
     cfg["Player"] = st.column_config.TextColumn("Player", width=160, pinned=True)
+    if "Team" in t:
+        t.insert(0, " ", t.Team.map(brand.LOGO))
+        cfg[" "] = brand.logo_column(width=32, pinned=True)
     st.dataframe(t, hide_index=True, column_config=cfg, width="stretch", height=height)
 
 
@@ -358,6 +363,12 @@ def markets(pr: dict) -> dict:
 
 
 BOARD_CSS = """<style>
+.mb{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:14px;margin:4px 0 12px;
+ padding:12px 18px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+.mbs{display:flex;align-items:center;gap:12px}.mbs.r{justify-content:flex-end;text-align:right}
+.mbn{font-weight:700;font-size:1.05rem}.mbsc{font-size:1.9rem;font-weight:800;margin:0 8px;font-variant-numeric:tabular-nums}
+.mbv{color:var(--muted);font-size:.75rem;text-align:center;text-transform:uppercase;letter-spacing:.06em}
+@media (max-width:700px){.mbn{display:none}.mbsc{font-size:1.4rem}}
 .gb{font-family:"Source Sans Pro","Segoe UI",sans-serif;max-width:860px;border:1px solid var(--line);border-radius:10px;
     padding:10px 12px 8px;background:var(--card);color:var(--ink)}
 .gb .bar{display:flex;height:6px;border-radius:3px;overflow:hidden;margin:2px 0 4px}
@@ -380,6 +391,21 @@ def _cell(label: str, p: float) -> str:
             f"<div class='p'>{p:.0%}</div></td>")
 
 
+def matchup_banner(away: str, home: str, pr: dict, row=None) -> str:
+    """Logo-vs-logo strip above the game board: logos, names, projected (or final) score."""
+    fin = row is not None and bool(getattr(row, "final", False))
+    sa = f"{int(row.away_score)}" if fin else f"{pr['mu_a']:.1f}"
+    sh = f"{int(row.home_score)}" if fin else f"{pr['mu_h']:.1f}"
+
+    def side(t, sc, right):
+        nm = f"<div class='mbn'>{esc(L.team_name(t))}</div>"
+        lg = brand.logo(t, 54)
+        return (f"<div class='mbs{' r' if right else ''}'>{'' if right else lg}{nm}<div class='mbsc'>{sc}</div>"
+                f"{lg if right else ''}</div>")
+    return (f"<div class='mb'>{side(away, sa, False)}<div class='mbv'>{'Final' if fin else 'Projected'}<br>@</div>"
+            f"{side(home, sh, True)}</div>")
+
+
 def board_html(pr: dict, small: bool = False, title: str = "") -> str:
     """Sportsbook-style card: win-probability bar, then away / home rows with true moneyline, spread, total."""
     mk = markets(pr)
@@ -389,7 +415,7 @@ def board_html(pr: dict, small: bool = False, title: str = "") -> str:
         fav = (side == "home") == mk["fav_home"]
         spr = _cell(f"-{mk['spread']:g}", mk["p_fav_cover"]) if fav else _cell(f"+{mk['spread']:g}", 1 - mk["p_fav_cover"])
         tot = _cell(f"o{mk['total']:g}", mk["p_over"]) if side == "away" else _cell(f"u{mk['total']:g}", 1 - mk["p_over"])
-        rows += (f"<tr><td class='t'><span class='tm'>{esc(L.team_name(team))}</span> "
+        rows += (f"<tr><td class='t'>{brand.logo(team, 24 if not small else 20)} <span class='tm'>{esc(L.team_name(team))}</span> "
                  f"<span class='xg'>{mu:.1f} proj</span></td>{_cell('', pw)}{spr}{tot}</tr>")
     bar = (f"<div class='bar'><span style='width:{pa:.1%};background:{ACT}'></span>"
            f"<span style='width:{ph:.1%};background:{PROJ}'></span></div>"
@@ -574,7 +600,8 @@ def specialists(p: pd.DataFrame):
 
 def team_panel(team: str, lu: L.Lineup, p: pd.DataFrame, nm: dict, score: float):
     tp = p[p.Team == team]
-    st.markdown(f"#### {esc(L.team_name(team))}")
+    st.html(f"<div style='display:flex;align-items:center;gap:10px;font-size:1.35rem;font-weight:700;margin:4px 0 2px'>"
+            f"{brand.logo(team, 34)}{esc(L.team_name(team))}</div>")
     pills = ui.pill(LINEUP_SOURCE.get(lu.source, lu.source), "amber" if lu.source == "override" else "grey")
     g = tp[tp.Pos == "G"]
     if len(g):
@@ -612,7 +639,7 @@ def page_game():
     if playoff:
         sub += " · playoffs"
     ui.header(f"{L.team_name(away)} @ {L.team_name(home)}", kicker="Game", sub=esc(sub), meta=fresh())
-    st.html(ui.CSS + BOARD_CSS + board_html(pr))
+    st.html(ui.CSS + BOARD_CSS + matchup_banner(away, home, pr, row) + board_html(pr))
     with st.expander("Alternate totals and spreads"):
         alt_lines(pr)
     left, right = st.columns(2, gap="large")
@@ -1927,6 +1954,9 @@ def season_leaders(sp):
 # games {pid: share}, ratings {pid: {rating: value}} (older: rating {pid: mult}), starts {team: {goalie: share}}.
 
 SOV_CSS = """<style>
+.tbanner{display:flex;align-items:center;gap:16px;padding:10px 16px;margin:2px 0 10px;border:1px solid var(--line);
+ border-radius:12px;background:var(--card)}
+.tbn{font-size:1.45rem;font-weight:800}.tbs{color:var(--muted);font-size:.85rem}
 .sov-row {display:grid; grid-template-columns: repeat(4, 1fr); gap:10px; margin:2px 0 6px;}
 .sov-k {border:1px solid var(--line); border-radius:10px; padding:9px 12px; background:var(--card);}
 .sov-k .l {font-size:.72rem; color:var(--ink2); text-transform:uppercase; letter-spacing:.05em;}
@@ -2100,7 +2130,10 @@ def teams_body(sp, T: pd.DataFrame, as_of: str, year: int, ov: dict):
     turn = sp.offseason.get(team_, 0.0)
     adj = team_ov.get(team_, {}).get("margin", 0.0)
     n_t = _team_changes(ov, team_, tbl)
-    st.html(ui.CSS + SOV_CSS + f"""<div class="sov-row">
+    st.html(ui.CSS + SOV_CSS + f"""<div class="tbanner" style="border-left:6px solid {brand.COLOR.get(team_, '#888')}">
+        {brand.logo(team_, 64)}<div><div class="tbn">{esc(L.team_name(team_))}</div>
+        <div class="tbs">League rank by projected wins: {int((Ti.proj_w > r.proj_w).sum()) + 1} of {len(Ti)}</div></div></div>
+        <div class="sov-row">
         <div class="sov-k"><div class="l">Team rating</div><div class="v {'up' if r.rating > 0 else 'dn'}">{_sgn(r.rating)}</div>
           <div class="d">goals per game vs an average team</div></div>
         <div class="sov-k"><div class="l">Projected record</div><div class="v">{r.proj_w:.1f}-{r.proj_l:.1f}</div>

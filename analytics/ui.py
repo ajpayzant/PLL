@@ -196,6 +196,8 @@ SHARED_CSS = """
 
 def apply_css() -> None:
     st.markdown(SHARED_CSS, unsafe_allow_html=True)
+    from pll import brand
+    brand.sidebar_logo()
 
 
 # ============================================================
@@ -393,13 +395,15 @@ def stat_grid(row, specs, columns: int = 4) -> None:
             stat_card(label, M.format_value(key, value))
 
 
-def profile_header(title: str, subtitle: str) -> None:
+def profile_header(title: str, subtitle: str, team=None) -> None:
+    from pll import brand
+    lg = brand.logo(team, 56) if team and brand.logo_url(team) else ""
     st.markdown(
         f"""
-        <div class="profile-card">
+        <div class="profile-card" style="display:flex;align-items:center;gap:16px">{lg}<div>
             <div class="profile-title">{escape(str(title))}</div>
             <div class="profile-subtitle">{escape(str(subtitle))}</div>
-        </div>
+        </div></div>
         """,
         unsafe_allow_html=True,
     )
@@ -1012,17 +1016,24 @@ def scoreboard(away_name: str, away_score, home_name: str, home_score,
     def fmt(v):
         return "—" if v is None or pd.isna(v) else f"{int(round(float(v)))}"
 
+    def _lg(name, right=False):
+        from pll import brand
+        if not brand.logo_url(name):
+            return ""
+        m = "margin-left:10px" if right else "margin-right:10px"
+        return f'<span style="{m}">{brand.logo(name, 40)}</span>'
+
     st.markdown(
         f"""
         <div class="scoreboard">
             <div class="scoreboard-team away">
-                <div class="scoreboard-name">{escape(str(away_name))}</div>
+                <div class="scoreboard-name">{_lg(away_name)}{escape(str(away_name))}</div>
                 <div class="scoreboard-record">{escape(str(away_sub))}</div>
                 <div class="scoreboard-score">{fmt(away_score)}</div>
             </div>
             <div class="scoreboard-meta">{"".join(f"<div>{escape(x)}</div>" for x in str(meta).splitlines())}</div>
             <div class="scoreboard-team home">
-                <div class="scoreboard-name">{escape(str(home_name))}</div>
+                <div class="scoreboard-name">{escape(str(home_name))}{_lg(home_name, right=True)}</div>
                 <div class="scoreboard-record">{escape(str(home_sub))}</div>
                 <div class="scoreboard-score">{fmt(home_score)}</div>
             </div>
