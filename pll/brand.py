@@ -62,10 +62,14 @@ def logo(t, size: int = 20) -> str:
             f'font-size:{max(size // 2.6, 7):.0f}px;font-weight:700;vertical-align:middle">{escape(k[:3])}</span>')
 
 
+LOCAL_LOGO = __import__("pathlib").Path(__file__).resolve().parents[1] / "assets" / "pll_logo.png"   # shield, transparent
+
+
 def sidebar_logo():
     import streamlit as st
+    img = str(LOCAL_LOGO) if LOCAL_LOGO.exists() else LEAGUE_ICON
     try:
-        st.logo(LEAGUE_ICON, size="large", link="https://premierlacrosseleague.com", icon_image=LEAGUE_ICON)
+        st.logo(img, size="large", link="https://premierlacrosseleague.com", icon_image=img)
     except Exception:  # noqa: BLE001
         pass
 
