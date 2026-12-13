@@ -75,6 +75,21 @@ h3 {font-size: 1.05rem !important; font-weight: 650 !important;}
 .phdr .tl .v {font-size:1.05rem; font-weight:700; color:var(--ink);}
 .phdr .tl .s {font-size:.72rem; color:var(--ink2);}
 @media (max-width: 900px) {.phdr {flex-wrap:wrap;} .phdr .tiles {justify-content:flex-start;}}
+/* ---- responsive layout (app not full screen) ----
+   Every column row may wrap; a column never gets narrower than ~140px (metric tiles, pickers).
+   flow() containers set a larger minimum for wide content (board cards, team panels, tables, charts). */
+[data-testid="stHorizontalBlock"] {flex-wrap: wrap; row-gap: 0.6rem;}
+[data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {min-width: min(118px, 100%);}
+[data-testid="stColumn"] {min-width: 0;} [data-testid="stMetric"] {min-width: 0; overflow: hidden;}
+[class*="st-key-flow"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {min-width: min(var(--flow-min, 300px), 100%);}
+[class*="st-key-flow240"] {--flow-min: 240px;} [class*="st-key-flow300"] {--flow-min: 300px;} [class*="st-key-flow360"] {--flow-min: 360px;} [class*="st-key-flow380"] {--flow-min: 380px;}
+[class*="st-key-flow420"] {--flow-min: 420px;} [class*="st-key-flow520"] {--flow-min: 520px;}
+[class*="st-key-flow"] [data-testid="stColumn"] [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {min-width: min(150px, 100%);}
+[data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:has(.stat-card) {min-width: min(128px, 100%);}
+[data-testid="stMetricValue"] {white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+[data-testid="stMetricLabel"] p {white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+[data-testid="stTabs"] [role="tablist"] {overflow-x: auto; scrollbar-width: thin;}
+@media (max-width: 1100px) {.hdr .ttl {font-size: 1.6rem;} .phdr .ttl {font-size: 1.6rem;}}
 </style>
 """
 
@@ -161,3 +176,11 @@ def player_header(name: str, sub: str, photo_url: str | None = None, tiles: list
     st.markdown(f'<div class="phdr"><div class="ph">{img or e(ini)}</div><div class="who"><div class="kicker">'
                 f'{e(kicker)}</div><div class="ttl">{e(name)}</div><div class="sub">{e(sub)}</div></div>'
                 f'<div class="tiles">{tl}</div></div>', unsafe_allow_html=True)
+
+
+def flow(spec, min_px: int = 300, gap: str = "medium", key: str = "x"):
+    """st.columns that wrap onto new rows when each would be narrower than min_px (240/300/360/420/520).
+    Use for wide content (cards, tables, charts) so a half-screen window stacks them instead of squashing.
+    key must be unique on the page."""
+    box = st.container(key=f"flow{min_px}_{key}")
+    return box.columns(spec, gap=gap)

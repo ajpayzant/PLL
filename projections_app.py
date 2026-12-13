@@ -429,7 +429,7 @@ def board_html(pr: dict, small: bool = False, title: str = "") -> str:
 def alt_lines(pr: dict):
     mk = markets(pr)
     fav, dog = (pr["home"], pr["away"]) if mk["fav_home"] else (pr["away"], pr["home"])
-    c1, c2 = st.columns(2)
+    c1, c2 = ui.flow(2, 300, key="altlines")
     t = pd.DataFrame([{"Total": f"{k:g}", "Over": p, "Under": 1 - p} for k, p in mk["alt_tot"].items() if 0 < k])
     s = pd.DataFrame([{"Spread": f"{fav} -{k:g} / {dog} +{k:g}", f"{fav} covers": p, f"{dog} covers": 1 - p}
                       for k, p in mk["alt_spr"].items()])
@@ -523,7 +523,7 @@ def page_slate():
             title += " · your lineup"
         cards.append((r.game_id, board_html(pr, small=True, title=title)))
     for i in range(0, len(cards), 2):
-        cols = st.columns(2)
+        cols = ui.flow(2, 520, key=f"slate{i}")
         for c, (gid_, h_) in zip(cols, cards[i:i + 2]):
             with c:
                 st.html(ui.CSS + BOARD_CSS + h_)
@@ -642,7 +642,7 @@ def page_game():
     st.html(ui.CSS + BOARD_CSS + matchup_banner(away, home, pr, row) + board_html(pr))
     with st.expander("Alternate totals and spreads"):
         alt_lines(pr)
-    left, right = st.columns(2, gap="large")
+    left, right = ui.flow(2, 380, gap="large", key="gpanels")
     with left:
         team_panel(away, al, p, nm, pr['mu_a'])
     with right:
@@ -1808,7 +1808,7 @@ def season_regular(sp, T: pd.DataFrame):
     st.caption("Ranked by projected wins, then score differential (the PLL's first tiebreakers). 80% range: wins "
                "in 8 of 10 simulated seasons. Each simulated season draws a team-strength shock, because preseason "
                "forecasts of team strength are only loosely right; that is why the odds stay wide.")
-    left, right = st.columns(2, gap="large")
+    left, right = ui.flow(2, 420, gap="large", key="stcharts")
     order = T.Team.tolist()
     with left:
         wd = sp.wins_dist.reset_index(names="Wins").melt("Wins", var_name="team", value_name="p")
@@ -1860,7 +1860,7 @@ def season_playoffs(sp, T: pd.DataFrame):
     st.dataframe(t, hide_index=True, width="stretch", column_config=cfg, height=ui.fit_height(len(t)))
     if len(confs) == 2:
         st.markdown("##### Most likely bracket")
-        cols = st.columns(2)
+        cols = ui.flow(2, 360, key="bracket")
         for col, c in zip(cols, confs):
             x = T[T.conference == c].sort_values(["proj_w", "proj_diff"], ascending=False).head(3)
             if len(x) < 3:
@@ -1990,6 +1990,11 @@ FIELD_CSS = """<style>
 .fld .p .pos {display:inline-block; font-size:.6rem; font-weight:700; color:#fff; border-radius:4px; padding:0 4px;
   margin-right:3px; vertical-align:1px;}
 .fld .p.part {outline:2px dashed #f0a020;} .fld .p.hurt {outline:2px solid #c0392b;}
+/* field chips scale with the field so a part-screen window doesn't pile them on top of each other */
+.fld {container-type: inline-size;}
+@container (max-width: 820px) {.fld .p {min-width:0; max-width:17cqw; padding:2px 4px 3px;} .fld .p .n {font-size:.64rem;}
+  .fld .p .s {font-size:.58rem;} .fld .p .pos {font-size:.52rem; padding:0 2px;}}
+@container (max-width: 560px) {.fld .p .s {display:none;} .fld .p .pos {display:none;} .fld .p {max-width:15cqw;}}
 .fld-leg {display:flex; gap:14px; flex-wrap:wrap; font-size:.75rem; color:var(--ink2); margin:6px 0 2px;}
 .fld-leg i {display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:4px; vertical-align:-1px;}
 </style>"""
@@ -2365,7 +2370,7 @@ def teams_body(sp, T: pd.DataFrame, as_of: str, year: int, ov: dict):
 
     # ---- signings, trades, releases
     with t_moves:
-        c1, c2 = st.columns(2, gap="large")
+        c1, c2 = ui.flow(2, 360, gap="large", key="sovmoves")
         with c1:
             st.markdown(f"**Add to {L.team_name(team_)}**")
             src = st.segmented_control("From", ["Free agents", "Other teams"], default="Free agents", key="sov_src") \

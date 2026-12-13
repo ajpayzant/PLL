@@ -108,7 +108,13 @@ SHARED_CSS = """
         font-size: 1.5rem;
         font-weight: 800;
         line-height: 1.15;
+        overflow-wrap: normal; word-break: keep-all; hyphens: none;
     }
+    /* values shrink with the card instead of breaking mid-word in a part-screen window */
+    .stat-card { container-type: inline-size; min-width: 0; }
+    @container (max-width: 190px) { .stat-value { font-size: 1.15rem; } .stat-label { font-size: 0.7rem; } }
+    @container (max-width: 150px) { .stat-value { font-size: 1.0rem; } }
+    .stat-label { overflow-wrap: anywhere; }
 
     .stat-sub { color: var(--pll-muted); font-size: 0.79rem; margin-top: 3px; }
     .stat-sub.good { color: var(--pll-good); font-weight: 600; }
@@ -368,8 +374,10 @@ def metric_grid(row, keys: Sequence[str], columns: int = 4,
         keys = [k for k in keys if k in present and pd.notna(row.get(k))]
         if not keys:
             return
-    cols = st.columns(columns)
+    # one st.columns row per `columns` cards, so a narrow window wraps them in reading order
     for i, key in enumerate(keys):
+        if i % columns == 0:
+            cols = st.columns(columns)
         sub = None
         if context is not None and row_index is not None:
             from analytics import analysis  # local import avoids a circular import
@@ -387,8 +395,9 @@ def stat_grid(row, specs, columns: int = 4) -> None:
     """
     if row is None or len(specs) == 0:
         return
-    cols = st.columns(columns)
     for i, spec in enumerate(specs):
+        if i % columns == 0:
+            cols = st.columns(columns)
         label, key = spec[0], spec[1]
         value = row.get(key, np.nan) if hasattr(row, "get") else np.nan
         with cols[i % columns]:
