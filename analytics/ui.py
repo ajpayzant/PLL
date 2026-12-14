@@ -730,6 +730,11 @@ def add_window_summary_rows(df: pd.DataFrame, label_col: str = "row_type") -> pd
     avg_row = {c: "" for c in out.columns}
     total_row[label_col] = "Window Total"
     avg_row[label_col] = "Window Avg"
+    # Name columns on a summary row read "All games" rather than a blank that looks like a missing name.
+    for c in out.columns:
+        if c != label_col and c not in numeric_cols and str(c).endswith(("team_name", "opponent_team_name")):
+            vals = out[c].dropna().unique()
+            total_row[c] = avg_row[c] = str(vals[0]) if len(vals) == 1 else "All games"
     for c in numeric_cols:
         # Totals are meaningless for rates — average them instead of summing.
         if M.is_percent(c) or str(c).endswith(("_per_game", "_pct", "_rate", M.PER_100_SUFFIX)):

@@ -287,6 +287,74 @@ else:
             )
             st.plotly_chart(fig, width="stretch")
 
+    # ---------------- identity cards + style vs results ----------------
+    STYLE_NAMES = {"offensive_volume_score": "Offensive volume", "offensive_efficiency_score": "Finishing efficiency",
+                   "ball_movement_score": "Ball movement", "possession_control_score": "Possession control",
+                   "defensive_suppression_score": "Defensive suppression", "pace_tempo_score": "Tempo"}
+    style_cols = [c for c in STYLE_NAMES if c in filtered_profiles.columns]
+    if len(filtered_profiles) and style_cols:
+        ui.section("Team identity cards", "Each team's two strongest and weakest style traits in this context "
+                   "(0-100, scaled within the context), with its record.")
+        cards = filtered_profiles.sort_values("net_scores_per_game", ascending=False)
+        from html import escape as _esc
+        from pll import brand as _brand
+        from pll.ui import flow as _flow
+        n_per = 4
+        rows_ = [cards.iloc[i:i + n_per] for i in range(0, len(cards), n_per)]
+        for ri, chunk in enumerate(rows_):
+            cols = _flow(n_per, 240, key=f"ts_id_{ri}")
+            for col, (_, r) in zip(cols, chunk.iterrows()):
+                vals = {STYLE_NAMES[c]: float(r[c]) for c in style_cols if pd.notna(r.get(c))}
+                if not vals:
+                    continue
+                top = sorted(vals, key=vals.get, reverse=True)[:2]
+                bot = sorted(vals, key=vals.get)[:2]
+                rec = f"{int(r.get('wins', 0) or 0)}-{int(r.get('losses', 0) or 0)}"
+                net = r.get("net_scores_per_game")
+                col.markdown(
+                    f"<div class='mini-card'><div class='mini-title' style='display:flex;align-items:center;gap:8px'>"
+                    f"{_brand.logo(r.get('team_id') or r['team_name'], 24)}{_esc(str(r['team_name']))}</div>"
+                    f"<div class='mini-line'><span class='mini-label'>Strongest:</span> "
+                    f"{_esc(', '.join(f'{t} {vals[t]:.0f}' for t in top))}</div>"
+                    f"<div class='mini-line'><span class='mini-label'>Weakest:</span> "
+                    f"{_esc(', '.join(f'{t} {vals[t]:.0f}' for t in bot))}</div>"
+                    f"<div class='mini-line'>{rec}"
+                    f"{f' · {net:+.2f} net scores/game' if pd.notna(net) else ''}</div></div>",
+                    unsafe_allow_html=True)
+
+        ui.section("Style vs results", "Does a style win? Pick a trait; each logo is a team. The line is the "
+                   "least-squares fit and r its correlation with the result across these teams.")
+        sc = st.columns(2)
+        trait = sc[0].selectbox("Style trait", style_cols, format_func=STYLE_NAMES.get, key="ts_vs_trait")
+        RES = {"Net scores per game": "net_scores_per_game", "Win %": "win_pct"}
+        res = sc[1].selectbox("Result", list(RES), key="ts_vs_result")
+        rc = RES[res]
+        dd = filtered_profiles[["team_id", "team_name", trait, rc, "wins", "losses"]].copy()
+        dd[trait], dd[rc] = pd.to_numeric(dd[trait], errors="coerce"), pd.to_numeric(dd[rc], errors="coerce")
+        dd = dd.dropna(subset=[trait, rc])
+        if len(dd) >= 3:
+            import altair as alt
+            dd["logo"] = dd.team_id.map(_brand.LOGO)
+            dd["code"] = dd.team_id.astype(str)
+            dd["record"] = dd.wins.astype("Int64").astype(str) + "-" + dd.losses.astype("Int64").astype(str)
+            yfmt = ".0%" if rc == "win_pct" else "+.1f"
+            base = alt.Chart(dd).encode(
+                x=alt.X(f"{trait}:Q", title=STYLE_NAMES[trait] + " (0-100)", scale=alt.Scale(zero=False)),
+                y=alt.Y(f"{rc}:Q", title=res, scale=alt.Scale(zero=False), axis=alt.Axis(format=yfmt)),
+                tooltip=[alt.Tooltip("team_name:N", title="Team"), "record",
+                         alt.Tooltip(f"{trait}:Q", title=STYLE_NAMES[trait], format=".0f"),
+                         alt.Tooltip(f"{rc}:Q", title=res, format=yfmt)])
+            fit = base.transform_regression(trait, rc).mark_line(strokeDash=[5, 4], color="#888")
+            hit = base.mark_circle(size=900, opacity=0)
+            img = base.mark_image(width=30, height=30).encode(url="logo:N")
+            txt = base.mark_text(dy=22, fontSize=10).encode(text="code:N")
+            st.altair_chart((fit + hit + img + txt).properties(height=360), width="stretch")
+            r_ = dd[trait].corr(dd[rc])
+            st.caption(f"r = {r_:+.2f} across {len(dd)} teams. With eight teams a single season is a small sample: "
+                       "Career context pools every season.")
+        else:
+            st.info("Not enough teams in this selection to compare.")
+
     ui.section(
         "Style Score Breakdown",
         "The six components behind Overall Style, per team.",

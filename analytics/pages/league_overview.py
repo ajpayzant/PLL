@@ -27,10 +27,12 @@ import pandas as pd
 import streamlit as st
 
 from analytics import analysis
+from analytics import games as G
 from analytics import metrics as M
 from analytics import page as P
 from analytics import ui
 from analytics.db import query_df, schedule_display_table, table_exists
+from pll import ui as pui
 
 ctx = P.init_page(
     "League overview",
@@ -126,8 +128,65 @@ if coverage < 0.98:
 # STANDINGS
 # ============================================================
 
+PYTH_EXP = 5.0   # Pythagorean exponent: best fit to PLL team-seasons 2019-2026 (RMSE 0.10 in win %)
+
 ui.section(
-    "Standings and efficiency",
+    "Standings",
+    "Ordered by win % then scoring margin. Expected W% is the record a team's scores for and against "
+    f"usually produce (Pythagorean, exponent {PYTH_EXP:g}): a team well above it has won its close games.",
+)
+st_ = teams.copy()
+for c in ("scores", "scores_against", "goals", "goals_against", "saves", "shots", "games", "wins", "losses",
+          "power_play_goals", "times_man_up", "power_play_goals_against", "times_short_handed"):
+    if c in st_:
+        st_[c] = pd.to_numeric(st_[c], errors="coerce")
+gp = st_["games"].replace(0, np.nan)
+faced = (st_.get("saves") + st_.get("goals_against")).replace(0, np.nan)
+sf, sa = st_["scores"], st_["scores_against"]
+table = pd.DataFrame({
+    "Team": st_["team_name"], "GP": st_["games"].astype("Int64"), "W": st_["wins"].astype("Int64"),
+    "L": st_["losses"].astype("Int64"),
+    "W%": st_["win_pct"], "Scores": sf.astype("Int64"), "Allowed": sa.astype("Int64"), "Diff": (sf - sa).astype("Int64"),
+    "Diff/G": (sf - sa) / gp,
+    "Exp W%": sf ** PYTH_EXP / (sf ** PYTH_EXP + sa ** PYTH_EXP),
+    "2PG": pd.to_numeric(st_.get("two_point_goals"), errors="coerce").astype("Int64"),
+    "Shot %": st_.get("shot_pct_calc"),
+    "Save %": st_.get("saves") / faced,
+    "Faceoff %": st_.get("faceoff_pct_calc"),
+    "Man-up %": st_.get("power_play_goals") / st_.get("times_man_up").replace(0, np.nan),
+    "Man-down %": 1 - st_.get("power_play_goals_against") / st_.get("times_short_handed").replace(0, np.nan),
+    "Penalties/G": st_.get("num_penalties_per_game"),
+})
+table = table.sort_values(["W%", "Diff/G"], ascending=False).reset_index(drop=True)
+pct = st.column_config.NumberColumn(format="percent")
+st.dataframe(table, hide_index=True, width="stretch", height=35 * (len(table) + 1) + 3, column_config={
+    "W%": pct, "Exp W%": pct, "Shot %": pct, "Save %": pct, "Faceoff %": pct, "Man-up %": pct, "Man-down %": pct,
+    "Diff": st.column_config.NumberColumn(format="%+d"), "Diff/G": st.column_config.NumberColumn(format="%+.2f"),
+    "Penalties/G": st.column_config.NumberColumn(format="%.1f")})
+st.caption("Scores count a two-point goal as two. Save % = saves / (saves + goals against). "
+           "Man-down % = share of opponent man-up chances killed.")
+
+# Team-level rates for the two charts.
+chart_df = pd.DataFrame({
+    "team_id": st_["team_id"], "team_name": st_["team_name"],
+    "scores_pg": sf / gp, "allowed_pg": sa / gp,
+    "shot_pct": st_.get("shot_pct_calc"), "save_pct": st_.get("saves") / faced,
+    "record": st_["wins"].astype("Int64").astype(str) + "-" + st_["losses"].astype("Int64").astype(str),
+})
+left, right = pui.flow(2, 420, gap="large", key="lo_charts")
+with left:
+    ui.section("Offence vs defence", "Scores for and against per game. Up and right is good at both "
+               "(the against axis is flipped); dashed lines are the league average.")
+    G.team_scatter(chart_df, "scores_pg", "allowed_pg", "Scores per game", "Scores allowed per game",
+                       reverse_y=True, tooltip_extra=["record"])
+with right:
+    ui.section("Shooting vs goaltending", "Shot % for against team save %: finishing and goalie play, "
+               "the streakiest numbers behind a record.")
+    G.team_scatter(chart_df, "shot_pct", "save_pct", "Shot %", "Save %", x_fmt=".0%", y_fmt=".0%",
+                       tooltip_extra=["record"])
+
+ui.section(
+    "Efficiency",
     "Record with pace-adjusted scoring on both sides of the ball. Scores/100 Poss "
     "separates teams that score a lot from teams that score efficiently.",
 )
@@ -164,26 +223,6 @@ ui.display_table(
 )
 ui.definition_caption(["scores_per_100_poss", "scores_allowed_per_100_poss",
                        "net_efficiency_per_100_poss", "offensive_sequence_proxy_per_game"])
-
-# ============================================================
-# OFFENCE vs DEFENCE
-# ============================================================
-
-if {"scores_per_100_poss", "scores_allowed_per_100_poss"}.issubset(standings.columns):
-    ui.section(
-        "Offence versus defence",
-        "Quadrants split at the league median. Top-left is the good corner: "
-        "scoring efficiently while conceding little.",
-    )
-    ui.safe_scatter(
-        standings,
-        x_col="scores_allowed_per_100_poss",
-        y_col="scores_per_100_poss",
-        color_col="team_name",
-        hover_col="team_name",
-        title=f"{season} — efficiency on both sides of the ball",
-        quadrants=True,
-    )
 
 # ============================================================
 # OPPONENT-ADJUSTED

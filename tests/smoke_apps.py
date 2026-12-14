@@ -5,7 +5,8 @@
 
 Needs the local data (python pipeline/run_all.py, or the app's first sync). Uses PLL_DATA_SYNC=0 so the
 run never replaces local data, a small simulation count, and a past game date with a final result so
-the Projections pages exercise projected-vs-actual too. The lineup override round trip (save -> the
+the Projections pages exercise projected-vs-actual too. tests/check_features.py covers the game-day features
+(same-game parlay, line history, Results, splits, backtest modes) in more depth. The lineup override round trip (save -> the
 projection moves -> reset -> it moves back) runs on a custom matchup, so it never touches a real game.
 """
 from __future__ import annotations
@@ -25,7 +26,7 @@ from streamlit.testing.v1 import AppTest  # noqa: E402
 from pll import live as L  # noqa: E402
 
 PROJ_PAGES = ["slate", "game", "props", "lineups", "player", "trends", "standings", "playoffs", "season", "season_overrides",
-              "history", "model"]
+              "results", "history", "model"]
 AN_PAGES = ["home", "league", "schedule", "game", "leaderboards", "teams", "styles", "possessions", "compare_teams",
             "matchup", "ratings", "players", "assists", "specialists", "compare_players", "guide", "rankings", "qa"]
 # lazy tabs on the new analytics pages: (page, tabs key, tab labels after the first)
@@ -64,10 +65,15 @@ def projections() -> None:
     for p in PROJ_PAGES:
         check(p, run("projections_app.py", p, day=d), need_tables=p not in ("history", "lineups", "season_overrides"))
     # tabs only run when opened (lazy tabs): open each one
-    for page, key, labels in (("game", "game_tab", ["Goalies & faceoffs", "Chart", "Projected vs actual", "BOSS export", "Edit lineup"]),
+    for page, key, labels in (("game", "game_tab", ["Goalies & faceoffs", "Chart", "Projected vs actual", "BOSS export", "Edit lineup",
+                                                    "Quarters & scorers", "Same-game parlay", "Correlations", "Box score",
+                                                    "Matchup history", "Line history"]),
                               ("slate", "slate_tab", ["Goalies & faceoffs"]),
-                              ("trends", "trends_tab", ["Streaks", "Hit rates", "Matchups", "Milestones", "Teams"]),
-                              ("season", "se_pview", ["League leaders"])):
+                              ("trends", "trends_tab", ["Hot & cold", "Streaks", "Hit rates", "Matchups", "Milestones", "Teams"]),
+                              ("season", "se_pview", ["League leaders", "Goalies"]),
+                              ("player", "pl_hist_tab", ["Splits"]),
+                              ("history", "h_btmode", ["Projected lineup"]),
+                              ("game", "past_lineups", ["Projected lineup"])):
         for lab in labels:
             check(f"{page} › {lab}", run("projections_app.py", page, day=d, **{key: lab}), need_tables=False)
     import pll.live as LV

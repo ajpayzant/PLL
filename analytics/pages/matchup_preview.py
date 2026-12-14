@@ -53,12 +53,14 @@ import pandas as pd
 import streamlit as st
 
 from analytics import analysis
+from analytics import games as G
 from analytics import metrics as M
 from analytics import page as P
 from analytics import roles
 from analytics import segments
 from analytics import ui
 from analytics.db import query_df, schedule_display_table, table_exists
+from pll import brand
 
 ctx = P.init_page(
     "Matchup history",
@@ -586,9 +588,49 @@ with tabs[2]:
                          sub=f"{int(wins.get('Tie', 0))} tied"
                              if wins.get("Tie", 0) else None)
 
-        ui.section("Meeting log")
-        ui.display_table(h2h_games, height=380, date_cols=["game_date_utc"],
-                         clean_schema=True)
+        # Every meeting from the away side's perspective, all segments (regular season and playoffs).
+        mt = G.with_results(query_df(
+            f"SELECT {G.TEAM_GAME_COLS} FROM clean.team_game_stats_all WHERE team_id = ? AND opponent_team_id = ?",
+            [away_id, home_id], scoped=False))
+        if len(mt):
+            import altair as alt
+            mt = mt.sort_values("date")
+            mt["Meeting"] = (mt.date.dt.strftime("%Y-%m-%d").fillna(mt.season.astype(str)))
+            ui.section("Margin by meeting", f"{away_name}'s scoring margin in each game, oldest first. Bars above "
+                       f"zero are {away_name} wins.")
+            colors = [brand.COLOR.get(str(away_id), "#1565c0"), brand.COLOR.get(str(home_id), "#c62828")]
+            mt["Winner"] = np.where(mt.margin > 0, away_name, np.where(mt.margin < 0, home_name, "Tie"))
+            mt["Score"] = [G.score_text(a, b, o) for a, b, o in zip(mt.scores, mt.scores_against, mt.ot)]
+            st.altair_chart(alt.Chart(mt).mark_bar(cornerRadiusEnd=4).encode(
+                x=alt.X("Meeting:N", sort=list(mt.Meeting), title=None, axis=alt.Axis(labelAngle=-45)),
+                y=alt.Y("margin:Q", title=f"{away_name} margin"),
+                color=alt.Color("Winner:N", title=None, scale=alt.Scale(domain=[away_name, home_name, "Tie"],
+                                range=colors + ["#9e9e9e"]), legend=alt.Legend(orient="top")),
+                tooltip=["Meeting", "Score", "Winner"]).properties(height=240), width="stretch")
+            streak_team = mt.Winner.iloc[-1]
+            streak = int((mt.Winner[::-1] != streak_team).cumsum().eq(0).sum()) if streak_team != "Tie" else 0
+            avg = mt.margin.mean()
+            st.caption(f"Average margin {avg:+.2f} for {away_name} over {len(mt)} meetings"
+                       + (f"; {streak_team} have won the last {streak}." if streak > 1 else "."))
+
+            ui.section("Every meeting", f"Regular season and playoffs, newest first; score from {away_name}'s side.")
+            ev_ = mt.iloc[::-1]
+            out = pd.DataFrame({
+                "Date": ev_.date.dt.strftime("%b %d, %Y").fillna(""), "Season": ev_.season.astype(int),
+                "Phase": ev_.competition_type.map(G.phase),
+                "Venue": np.where(ev_.home, f"{away_name} home", f"{home_name} home"),
+                "Winner": ev_.Winner, "Score": ev_.Score,
+                f"{away_name} shots": ev_.shots.astype("Int64"),
+                f"{away_name} GB": ev_.ground_balls.astype("Int64"),
+                f"{away_name} FO won": ev_.faceoffs_won.astype("Int64"),
+                f"{home_name} FO won": ev_.faceoffs_lost.astype("Int64")})
+            st.dataframe(out, hide_index=True, width="stretch", height=min(520, 35 * (len(out) + 1) + 3),
+                         column_config={"Season": st.column_config.NumberColumn(format="%d")})
+            st.caption("OT marks overtime (known from 2021, play-by-play). Venue is as the league lists it; "
+                       "most PLL weekends are at neutral sites.")
+        with st.expander("Full meeting log (both teams' box stats)"):
+            ui.display_table(h2h_games, height=380, date_cols=["game_date_utc"],
+                             clean_schema=True)
         ui.download_csv(h2h_games,
                         f"{away_name}_vs_{home_name}_h2h.csv".replace(" ", "_").lower())
 

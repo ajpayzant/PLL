@@ -73,8 +73,8 @@ from analytics import ui
 from analytics.db import query_df
 
 ctx = P.init_page(
-    "Goalies & faceoffs",
-    "Goalies and faceoff men, ranked on the metrics their role is actually "
+    "Specialists",
+    "Goalies, faceoff men and defensive specialists, ranked on the metrics their role is actually "
     "judged on.",
 )
 
@@ -145,7 +145,7 @@ def _trend_chart(games: pd.DataFrame, metric: str, who: str) -> None:
 
 section_choice = st.radio(
     "Specialist section",
-    options=["Goalies", "Faceoff Specialists"],
+    options=["Goalies", "Faceoff Specialists", "Defensive specialists"],
     horizontal=True,
     key="specialist_section_select",
 )
@@ -416,7 +416,7 @@ if section_choice == "Goalies":
 # FACEOFF SPECIALISTS
 # ============================================================
 
-else:
+elif section_choice == "Faceoff Specialists":
     controls = st.columns([1.0, 1.0, 1.6])
 
     season = controls[0].selectbox(
@@ -644,6 +644,131 @@ else:
             )
             if trend_metric:
                 _trend_chart(games, trend_metric, selected)
+
+# ============================================================
+# DEFENSIVE SPECIALISTS
+# ============================================================
+
+else:
+    import altair as alt
+    from analytics import pbp
+    from pll import ratings as R
+    from pll.ui import flow as pfl
+
+    DEF_POS = {"D": "Close defense", "LSM": "Long-stick midfield", "SSDM": "Short-stick defensive midfield"}
+    controls = st.columns([1.0, 1.6, 1.0])
+    season = controls[0].selectbox(
+        "Season", options=ctx.seasons,
+        index=P.default_index(ctx.seasons, P.selected_season(), fallback=-1), key="def_season")
+    if season is not None:
+        P.select_season(season)
+    pos_pick = controls[1].pills("Position", list(DEF_POS), selection_mode="multi", default=list(DEF_POS),
+                                 format_func=lambda p: p, key="def_pos") or list(DEF_POS)
+    # Default: about two-thirds of the games teams have played, so a part-time call-up can't lead a rate board.
+    team_gp = query_df("SELECT MAX(games) AS g FROM marts.team_season_stats WHERE season = ?", [season])
+    auto_min = max(1, int(0.66 * float(team_gp["g"].iloc[0] or 0))) if len(team_gp) else 3
+    min_g = int(controls[2].number_input("Minimum games", min_value=1, max_value=20, value=min(auto_min, 20),
+                                         key=f"def_min_games_{season}"))
+
+    placeholders = ", ".join("?" for _ in pos_pick)
+    d = query_df(f"""
+        SELECT player_id, full_name, position, team_names, games, points, goals, two_point_goals, assists,
+               ground_balls, caused_turnovers, turnovers, num_penalties, pim, faceoffs_won, faceoffs_lost,
+               ground_balls_per_game, caused_turnovers_per_game, turnovers_per_game, points_per_game,
+               num_penalties_per_game
+        FROM marts.player_season_stats
+        WHERE season = ? AND games >= ? AND position IN ({placeholders})
+    """, [season, min_g, *pos_pick])
+    if len(d) == 0:
+        st.info(f"No defensive players in {season} with at least {min_g} games.")
+        st.stop()
+    d = d.copy()
+    for c in d.columns:
+        if c not in ("player_id", "full_name", "position", "team_names"):
+            d[c] = pd.to_numeric(d[c], errors="coerce")
+    d["ct_to_ratio"] = d.caused_turnovers / d.turnovers.where(d.turnovers > 0)
+    d["takeaways_pg"] = (d.caused_turnovers + d.ground_balls) / d.games
+    # PAR (performance) for the same season: the defensive parts are caused TOs, ground balls, turnovers,
+    # penalties and the share of team defence credited to each pole and short-stick.
+    ps = pbp.ratings()[0]
+    ps = ps[ps.season == season][["player_id", "par_rep", "c_ct", "c_gb", "c_def", "c_to", "c_pen"]]
+    d = d.merge(ps, on="player_id", how="left")
+
+    ui.section("Defensive specialists",
+               "Poles and short-stick defensive midfielders, judged on what they take away: caused turnovers, "
+               "ground balls, ball security and discipline. PAR/g puts them on the same scale as everyone else.")
+    k = pfl(4, 240, key="def_cards")
+    for col, (lab, c_, fmt) in zip(k, [("Most caused turnovers / game", "caused_turnovers_per_game", "{:.2f}"),
+                                       ("Most ground balls / game", "ground_balls_per_game", "{:.2f}"),
+                                       ("Best PAR / game", "par_rep", "{:+.2f}"),
+                                       ("Most points (scoring poles)", "points", "{:.0f}")]):
+        if d[c_].notna().any():
+            r = d.loc[d[c_].idxmax()]
+            with col:
+                ui.stat_card(lab, str(r.full_name), sub=f"{r.position} · {fmt.format(r[c_])} · {int(r.games)} games")
+
+    metric_opts = {"Caused turnovers / game": "caused_turnovers_per_game", "Ground balls / game": "ground_balls_per_game",
+                   "Takeaways (CT + GB) / game": "takeaways_pg", "Caused TO per turnover": "ct_to_ratio",
+                   "PAR / game": "par_rep", "Points / game": "points_per_game",
+                   "Penalties / game (fewest)": "num_penalties_per_game"}
+    m = st.selectbox("Rank by", list(metric_opts), key="def_metric")
+    mc = metric_opts[m]
+    asc = mc == "num_penalties_per_game"
+    board = d.dropna(subset=[mc]).sort_values(mc, ascending=asc)
+    left, right = pfl([1, 1.2], 380, gap="large", key="def_board")
+    with left:
+        top = board.head(15).iloc[::-1]
+        st.altair_chart(alt.Chart(top).mark_bar(cornerRadiusEnd=4).encode(
+            y=alt.Y("full_name:N", sort=list(top.full_name), title=None),
+            x=alt.X(f"{mc}:Q", title=m),
+            color=alt.Color("position:N", title="Position", scale=alt.Scale(domain=list(DEF_POS),
+                            range=["#1565c0", "#00897b", "#f9a825"]), legend=alt.Legend(orient="top")),
+            tooltip=[alt.Tooltip("full_name:N", title="Player"), "position", "team_names",
+                     alt.Tooltip(f"{mc}:Q", title=m, format=".2f")]).properties(height=15 * 26 + 40),
+            width="stretch")
+    with right:
+        st.altair_chart(alt.Chart(d).mark_circle(size=90, opacity=0.8, stroke="white", strokeWidth=1).encode(
+            x=alt.X("ground_balls_per_game:Q", title="Ground balls / game"),
+            y=alt.Y("caused_turnovers_per_game:Q", title="Caused turnovers / game"),
+            color=alt.Color("position:N", title="Position", scale=alt.Scale(domain=list(DEF_POS),
+                            range=["#1565c0", "#00897b", "#f9a825"]), legend=alt.Legend(orient="top")),
+            tooltip=[alt.Tooltip("full_name:N", title="Player"), "position",
+                     alt.Tooltip("ground_balls_per_game:Q", title="GB/g", format=".2f"),
+                     alt.Tooltip("caused_turnovers_per_game:Q", title="CT/g", format=".2f")]
+        ).properties(height=15 * 26 + 40), width="stretch")
+        st.caption("Up and right wins the ball back most. LSMs tend to live on ground balls, close defenders "
+                   "on caused turnovers.")
+
+    out = pd.DataFrame({
+        "Player": board.full_name, "Pos": board.position, "Team": board.team_names, "GP": board.games.astype("Int64"),
+        "CT": board.caused_turnovers.astype("Int64"), "CT/G": board.caused_turnovers_per_game,
+        "GB": board.ground_balls.astype("Int64"), "GB/G": board.ground_balls_per_game,
+        "TO/G": board.turnovers_per_game, "CT per TO": board.ct_to_ratio,
+        "Pts": board.points.astype("Int64"), "G": board.goals.astype("Int64"),
+        "2PG": board.two_point_goals.astype("Int64"),
+        "Pen/G": board.num_penalties_per_game, "PIM": board.pim,
+        "PAR/g": board.par_rep, "Takeaway value/g": board.c_ct + board.c_gb, "Team defence/g": board.c_def})
+    f2 = st.column_config.NumberColumn(format="%.2f")
+    st.dataframe(out, hide_index=True, width="stretch", height=480, column_config={
+        "CT/G": f2, "GB/G": f2, "TO/G": f2, "CT per TO": f2, "Pen/G": f2,
+        "PIM": st.column_config.NumberColumn(format="%.1f"),
+        "PAR/g": st.column_config.NumberColumn(format="%+.2f"),
+        "Takeaway value/g": st.column_config.NumberColumn(format="%+.2f"),
+        "Team defence/g": st.column_config.NumberColumn(format="%+.2f")})
+    st.caption("Takeaway value = PAR points per game from caused turnovers and ground balls; team defence = his "
+               "share of the team's goals-allowed value. PIM is penalty minutes. CT per TO above 1 means he "
+               "takes the ball away more often than he gives it up.")
+
+    by_pos = d.groupby("position").agg(Players=("player_id", "size"), CT_G=("caused_turnovers_per_game", "mean"),
+                                       GB_G=("ground_balls_per_game", "mean"), TO_G=("turnovers_per_game", "mean"),
+                                       Pts_G=("points_per_game", "mean"), PAR=("par_rep", "mean")).reindex(
+        [p for p in DEF_POS if p in set(d.position)]).reset_index()
+    by_pos["position"] = by_pos.position.map(DEF_POS)
+    st.markdown("##### Position averages")
+    st.dataframe(by_pos.rename(columns={"position": "Position", "CT_G": "CT/G", "GB_G": "GB/G", "TO_G": "TO/G",
+                                        "Pts_G": "Pts/G", "PAR": "PAR/g"}), hide_index=True, width="stretch",
+                 column_config={c: f2 for c in ["CT/G", "GB/G", "TO/G", "Pts/G"]} |
+                 {"PAR/g": st.column_config.NumberColumn(format="%+.2f")})
 
 st.divider()
 nav = st.columns(4)

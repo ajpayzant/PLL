@@ -290,8 +290,28 @@ def _render_sidebar(ctx: PageContext, filters: Sequence[str],
     _render_sidebar_footer(ctx)
 
 
+PROJECTIONS_URL_DEFAULT = "https://pll-projections.streamlit.app"
+
+
+def projections_url() -> str:
+    """The Projections app's address: `projections_url` from the environment or Streamlit secrets."""
+    for name in ("projections_url", "PROJECTIONS_URL"):
+        v = os.environ.get(name)
+        if v:
+            return v
+    try:
+        v = st.secrets.get("projections_url")
+        if v:
+            return str(v)
+    except Exception:   # no secrets file (local runs, tests)
+        pass
+    return PROJECTIONS_URL_DEFAULT
+
+
 def _render_sidebar_footer(ctx: PageContext) -> None:
     st.sidebar.divider()
+    st.sidebar.link_button("Open the Projections app", projections_url(), icon=":material/open_in_new:",
+                           width="stretch", help="Game, prop and season projections, in a new tab.")
     player = selected_player()
     team = selected_team()
     if player or team:

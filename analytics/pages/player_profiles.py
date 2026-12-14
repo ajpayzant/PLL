@@ -49,6 +49,7 @@ from analytics import roles
 from analytics import segments
 from analytics import ui
 from analytics.db import query_df
+from pll.ui import flow as pui_flow
 from analytics.ui import (
     safe_bar_chart, safe_line_chart, display_table,
     fmt_value, pretty_col, profile_header, add_window_summary_rows, download_csv
@@ -607,3 +608,130 @@ if selected_player:
     )
 
     display_table(vs_opp_filtered, height=330)
+
+    # ------------------------------------------------------------------
+    # SPLITS AND PAR
+    # ------------------------------------------------------------------
+    ui.section(
+        "Splits and PAR",
+        "How his numbers move with the setting (home or away, team result, opponent strength, one-score games), "
+        "and what his games were worth in PAR: points added per game above a replacement player at his position.",
+    )
+    sp_tab, par_tab = st.tabs(["Splits", "PAR"], key=f"player_split_tabs_{player_id}", on_change="rerun")
+
+    if sp_tab.open:
+        with sp_tab:
+            _pg = query_df("""
+                SELECT p.season, p.game_id, p.is_home, p.points, p.goals, p.two_point_goals, p.assists, p.shots,
+                       p.shots_on_goal, p.ground_balls, p.turnovers, p.caused_turnovers, p.faceoffs_won,
+                       p.faceoffs_lost, p.saves, p.goals_against, p.opponent_team_id,
+                       t.scores AS team_scores, t.scores_against AS team_allowed
+                FROM clean.player_game_stats p
+                JOIN clean.team_game_stats t ON t.game_id = p.game_id AND t.team_id = p.team_id
+                WHERE p.player_id = ?
+            """, [player_id])
+            if selected_context != "Career" and len(_pg):
+                _pg = _pg[_pg["season"] == int(selected_context)]
+            if len(_pg) == 0:
+                st.info("No games in this context.")
+            else:
+                _pg = _pg.copy()
+                num_cols = [c for c in _pg.columns if c not in ("season", "game_id", "opponent_team_id")]
+                _pg[num_cols] = _pg[num_cols].apply(pd.to_numeric, errors="coerce")
+                _pg["margin"] = _pg.team_scores - _pg.team_allowed
+                _opp = query_df("SELECT season, team_id, AVG(CASE WHEN scores > scores_against THEN 1.0 ELSE 0 END) "
+                                "AS wp FROM clean.team_game_stats GROUP BY season, team_id")
+                _wp = {(int(a), b): c for a, b, c in zip(_opp.season, _opp.team_id, _opp.wp)}
+                _strong = pd.Series([_wp.get((int(s_), o_), np.nan) >= 0.5
+                                     for s_, o_ in zip(_pg.season, _pg.opponent_team_id)], index=_pg.index)
+                is_g, is_fo = roles.is_goalie(position), roles.is_faceoff(position)
+
+                def _row(d, name):
+                    if len(d) == 0:
+                        return None
+                    r = {"Split": name, "GP": len(d)}
+                    if is_g:
+                        faced = d.saves.sum() + d.goals_against.sum()
+                        r.update({"Saves/G": d.saves.mean(), "GA/G": d.goals_against.mean(),
+                                  "Save %": d.saves.sum() / faced if faced else np.nan})
+                    elif is_fo:
+                        fo = d.faceoffs_won.sum() + d.faceoffs_lost.sum()
+                        r.update({"FO %": d.faceoffs_won.sum() / fo if fo else np.nan,
+                                  "FOW/G": d.faceoffs_won.mean(), "GB/G": d.ground_balls.mean(),
+                                  "Pts/G": d.points.mean()})
+                    else:
+                        r.update({"Pts/G": d.points.mean(), "G/G": d.goals.mean(), "A/G": d.assists.mean(),
+                                  "2PG": int(d.two_point_goals.sum()), "Shots/G": d.shots.mean(),
+                                  "Shot %": d.goals.sum() / d.shots.sum() if d.shots.sum() else np.nan,
+                                  "GB/G": d.ground_balls.mean(), "CT/G": d.caused_turnovers.mean(),
+                                  "TO/G": d.turnovers.mean()})
+                    r["Team W-L"] = f"{int((d.margin > 0).sum())}-{int((d.margin < 0).sum())}"
+                    return r
+
+                home = _pg.is_home == 1
+                rows = [_row(_pg, "All games"), _row(_pg[home], "Home"), _row(_pg[~home], "Away"),
+                        _row(_pg[_pg.margin > 0], "Team won"), _row(_pg[_pg.margin < 0], "Team lost"),
+                        _row(_pg[_strong], "vs .500+ teams"), _row(_pg[~_strong], "vs sub-.500 teams"),
+                        _row(_pg[_pg.margin.abs() <= 1], "One-score games")]
+                for s_ in sorted(_pg.season.unique())[-3:] if selected_context == "Career" else []:
+                    rows.append(_row(_pg[_pg.season == s_], f"{int(s_)} season"))
+                spl = pd.DataFrame([r for r in rows if r])
+                pct = st.column_config.NumberColumn(format="percent")
+                f2 = st.column_config.NumberColumn(format="%.2f")
+                cfg = {c: (pct if "%" in c else f2) for c in spl.columns if c not in ("Split", "GP", "Team W-L", "2PG")}
+                st.dataframe(spl, hide_index=True, width="stretch", height=35 * (len(spl) + 1) + 3,
+                             column_config=cfg)
+                st.caption("Splits follow the summary context above. Opponent strength is the opponent's win % "
+                           "that season; home and away are as the league lists them.")
+
+    if par_tab.open:
+        with par_tab:
+            import altair as alt
+            from analytics import pbp
+            from pll import ratings as R
+            _season, _career, _games = pbp.ratings()
+            _h = pbp.ranked(_season, R.MIN_GAMES_RANKED)
+            _h = _h[_h.player_id == player_id].sort_values("season")
+            if len(_h) == 0:
+                st.info("No rated games for this player.")
+            else:
+                COMP = {c: R.COMPONENTS[c] for c in ["c_shoot", "c_finish", "c_assist", "c_gb", "c_ct", "c_to",
+                                                     "c_fo", "c_goalie", "c_def", "c_pen"]}
+                left, right = pui_flow([1, 1], 380, gap="large", key=f"pp_par_{player_id}")
+                with left:
+                    st.markdown("##### PAR per game by season")
+                    ch = _h.assign(Season=_h.season.astype(int).astype(str))
+                    st.altair_chart(alt.Chart(ch).mark_bar(cornerRadiusEnd=4).encode(
+                        x=alt.X("Season:N", title=None), y=alt.Y("par_rep:Q", title="PAR per game"),
+                        color=alt.condition("datum.par_rep > 0", alt.value("#2e7d32"), alt.value("#c62828")),
+                        tooltip=["Season", alt.Tooltip("par_rep:Q", title="PAR/g", format="+.2f"),
+                                 alt.Tooltip("games:Q", title="Games")]).properties(height=240), width="stretch")
+                with right:
+                    _last = _h.iloc[-1]
+                    st.markdown(f"##### {int(_last.season)}: where the value came from")
+                    pos_avg = _season[(_season.season == _last.season) & (_season.pos == _last.pos)
+                                      & (_season.games >= R.MIN_GAMES_RANKED)][list(COMP)].mean()
+                    comp = pd.DataFrame({"Component": list(COMP.values()),
+                                         "vs position average": _last[list(COMP)].astype(float).values - pos_avg.values})
+                    st.altair_chart(alt.Chart(comp).mark_bar(cornerRadiusEnd=4).encode(
+                        y=alt.Y("Component:N", sort=None, title=None),
+                        x=alt.X("vs position average:Q", title="Points per game vs his position"),
+                        color=alt.condition("datum['vs position average'] > 0", alt.value("#2e7d32"),
+                                            alt.value("#c62828")),
+                        tooltip=["Component", alt.Tooltip("vs position average:Q", format="+.3f")]
+                    ).properties(height=240), width="stretch")
+                tbl = _h[["season", "team", "games", "par_rep", "par_total", "overall_rank", "pos_rank"] + list(COMP)]
+                tbl = tbl.rename(columns={"season": "Season", "team": "Team", "games": "GP", "par_rep": "PAR/g",
+                                          "par_total": "PAR total", "overall_rank": "Rank", "pos_rank": "Pos rank",
+                                          **COMP}).iloc[::-1]
+                st.dataframe(tbl, hide_index=True, width="stretch", column_config={
+                    "Season": st.column_config.NumberColumn(format="%d"),
+                    "PAR/g": st.column_config.NumberColumn(format="%+.2f"),
+                    "PAR total": st.column_config.NumberColumn(format="%+.1f"),
+                    "Rank": st.column_config.NumberColumn(format="%d"),
+                    "Pos rank": st.column_config.NumberColumn(format="%d"),
+                    **{v: st.column_config.NumberColumn(format="%+.2f") for v in COMP.values()}})
+                st.caption("Performance PAR: what his games were actually worth, no shrinkage. Rank is among "
+                           f"players with {R.MIN_GAMES_RANKED}+ games that season; blank = too few games. "
+                           "Components are points per game before the replacement adjustment.")
+                P.link_to("ratings", "Full PAR board and method →")

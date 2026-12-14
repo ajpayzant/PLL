@@ -11,6 +11,7 @@ import streamlit as st
 from analytics import page as P
 from analytics import pbp
 from analytics import ui
+from pll.ui import flow as pfl
 
 P.init_page("Game Center", "Any game in depth: how it unfolded, the runs that decided it, and who drove it.",
             scope=False)
@@ -54,8 +55,8 @@ pgs = pbp.ratings()[2]
 pg = pgs[pgs.game_id.isin(tg[tg.game_slug == slug].game_id.unique())]
 ev = pbp.game_events(slug) if pbp.has_pbp() else pd.DataFrame()
 
-flow_tab, box_tab, players_tab, shots_tab = st.tabs(["Flow", "Team box", "Players", "Shots"], key="gc_tabs",
-                                                     on_change="rerun")
+flow_tab, box_tab, players_tab, shots_tab, summary_tab = st.tabs(
+    ["Flow", "Team box", "Players", "Shots", "Scoring & penalties"], key="gc_tabs", on_change="rerun")
 
 if flow_tab.open:
     with flow_tab:
@@ -174,3 +175,88 @@ if shots_tab.open:
                                                        Points=("shot_points", lambda x: x[s.loc[x.index, "is_goal"]].sum()))
             top = top.reset_index().assign(Player=lambda d: d.shooterId.map(nm)).sort_values("Shots", ascending=False)
             st.dataframe(top[["Team", "Player", "Shots", "Goals", "Points"]], hide_index=True, width="stretch")
+
+
+def _clock(r) -> str:
+    """Game clock as the scorer's sheet shows it: time left in the quarter."""
+    try:
+        return f"{int(r.minutes)}:{int(r.seconds):02d}"
+    except (TypeError, ValueError):
+        return ""
+
+
+def _quarter(p) -> str:
+    return f"Q{int(p)}" if pd.notna(p) and int(p) <= 4 else "OT"
+
+
+GOAL_KIND = {"1_PT": "", "2_PT": "2-pt", "MU": "Man-up", "MU_2_PT": "Man-up 2-pt"}
+
+if summary_tab.open:
+    with summary_tab:
+        nm = pbp.names()
+        # Man-up summary from the team box (every season), so pre-2021 games get this part too.
+        if not box.empty:
+            def _num(tm, c):
+                v = box.at[tm, c] if (tm in box.index and c in box.columns) else None
+                return pd.to_numeric(v, errors="coerce")
+            rows = []
+            for tm, opp in ((away, home), (home, away)):
+                if tm not in box.index:
+                    continue
+                mu, ppg = _num(tm, "times_man_up"), _num(tm, "power_play_goals")
+                sh, ppga = _num(tm, "times_short_handed"), _num(tm, "power_play_goals_against")
+                rows.append({"Team": TEAMS.get(tm, tm),
+                             "Penalties": _num(tm, "num_penalties"), "PIM": _num(tm, "pim"),
+                             "Man-up chances": mu, "Man-up goals": ppg,
+                             "Man-up %": ppg / mu if pd.notna(mu) and mu else None,
+                             "Man-down": sh, "Man-down goals against": ppga,
+                             "Kills": (sh - ppga) if pd.notna(sh) and pd.notna(ppga) else None})
+            ui.section("Man-up and man-down", "From the team box score. A kill is a man-down stretch "
+                       "survived without conceding.")
+            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch",
+                         column_config={"Man-up %": st.column_config.NumberColumn(format="percent"),
+                                        **{c: st.column_config.NumberColumn(format="%d") for c in
+                                           ["Penalties", "PIM", "Man-up chances", "Man-up goals", "Man-down",
+                                            "Man-down goals against", "Kills"]}})
+        if ev.empty:
+            st.info("No play-by-play for this game (play-by-play starts in 2021), so there is no goal-by-goal "
+                    "scoring summary or penalty list.")
+        else:
+            left, right = pfl([1.25, 1], 420, gap="large", key="gc_summary")
+            with left:
+                ui.section("Scoring summary", "Every goal in order, with the score after it. Clock is time "
+                           "left in the quarter.")
+                gl = ev[ev.eventType == "goal"].copy()
+                if gl.empty:
+                    st.info("No goals recorded.")
+                else:
+                    a_run, h_run = gl.run_away_score.astype(int), gl.run_home_score.astype(int)
+                    out = pd.DataFrame({
+                        "Q": gl.period.map(_quarter), "Clock": [_clock(r) for r in gl.itertuples()],
+                        "Team": gl.teamId.map(lambda t: TEAMS.get(t, t)),
+                        "Scorer": gl.shooterId.map(nm).fillna(gl.description.str.extract(r"by ([^.]+)\.")[0]),
+                        "Assist": gl.shotAssistId.map(nm).fillna("Unassisted"),
+                        "Type": gl.shotType.map(GOAL_KIND).fillna(""),
+                        "Score": [f"{a}-{h}" for a, h in zip(a_run, h_run)]})
+                    st.dataframe(out, hide_index=True, width="stretch",
+                                 height=min(560, 35 * (len(out) + 1) + 3))
+                    st.caption(f"Score is {G.away_team_name}-{G.home_team_name}. A 2-pt goal comes from "
+                               "beyond the arc; man-up goals were scored with an extra attacker.")
+            with right:
+                ui.section("Penalties", "Each foul, who committed it and how long the man-down lasted.")
+                pn = ev[ev.eventType == "penalty"].copy()
+                if pn.empty:
+                    st.info("No penalties recorded.")
+                else:
+                    secs = pd.to_numeric(pn.penaltyLength, errors="coerce")
+                    out = pd.DataFrame({
+                        "Q": pn.period.map(_quarter), "Clock": [_clock(r) for r in pn.itertuples()],
+                        "Team": pn.teamId.map(lambda t: TEAMS.get(t, t)),
+                        "Player": pn.commitedPenaltyId.map(nm).fillna("Bench"),
+                        "Infraction": pn.penaltyDescription.fillna(""),
+                        "Length": [f"{int(x // 60)}:{int(x % 60):02d}" if pd.notna(x) else "" for x in secs]})
+                    st.dataframe(out, hide_index=True, width="stretch",
+                                 height=min(560, 35 * (len(out) + 1) + 3))
+                    tot = pn.assign(s=secs).groupby("teamId").s.sum()
+                    st.caption("Penalty time: " + " · ".join(
+                        f"{TEAMS.get(t, t)} {int(v // 60)}:{int(v % 60):02d}" for t, v in tot.items()) + ".")

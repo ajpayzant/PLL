@@ -41,11 +41,13 @@ import pandas as pd
 import streamlit as st
 
 from analytics import analysis
+from analytics import games as G
 from analytics import metrics as M
 from analytics import page as P
 from analytics import segments
 from analytics import ui
 from analytics.db import query_df, table_exists, _pll_get_table_columns
+from pll import brand
 from analytics.ui import (
     stat_card, safe_bar_chart, safe_line_chart, display_table,
     fmt_value, pretty_col, profile_header, add_window_summary_rows, download_csv,
@@ -611,6 +613,132 @@ if selected_team:
             st.info("No defensive summary found for this team/context.")
     else:
         st.info("Defensive/opponent marts are not available in the warehouse yet.")
+
+    # ---- Splits & history ----
+    ui.section(
+        "Splits and history",
+        "Where this team wins and loses: home and away, close games, against good and bad teams, each "
+        "opponent, season by season, and who has played goal. Splits follow the summary context above.",
+    )
+    _tg_all = G.team_games(team_id)
+    _tg = (_tg_all if selected_context == "Career" or len(_tg_all) == 0
+           else _tg_all[_tg_all["season"] == int(selected_context)])
+    split_tab, opp_tab, hist_tab, goalie_tab = st.tabs(
+        ["Splits", "By opponent", "History", "Goalies"], key=f"team_split_tabs_{team_id}", on_change="rerun")
+
+    if split_tab.open:
+        with split_tab:
+            if len(_tg) == 0:
+                st.info("No games in this context.")
+            else:
+                # Opponent strength: the opponent's win % in the same season (all its games), split at .500.
+                _all = G.team_games(None)
+                _opp_wp = _all.groupby(["season", "team_id"]).win.mean()
+                strong = [(_opp_wp.get((s_, o_), np.nan) >= 0.5) for s_, o_ in zip(_tg.season, _tg.opponent_team_id)]
+                strong = pd.Series(strong, index=_tg.index)
+                rows = [G.split_row(_tg, "All games"),
+                        G.split_row(_tg[_tg.home], "Home"), G.split_row(_tg[~_tg.home], "Away"),
+                        G.split_row(_tg[_tg.win], "Won"), G.split_row(_tg[~_tg.win], "Lost"),
+                        G.split_row(_tg[strong], "vs .500+ teams"), G.split_row(_tg[~strong], "vs sub-.500 teams"),
+                        G.split_row(_tg[_tg.margin.abs() <= 1], "One-score games"),
+                        G.split_row(_tg[_tg.margin.abs() >= 4], "Decided by 4+"),
+                        G.split_row(_tg[_tg.ot.fillna(False).astype(bool)], "Overtime"),
+                        G.split_row(_tg.tail(5), "Last 5")]
+                sp = pd.DataFrame([r for r in rows if r])
+                st.dataframe(sp, hide_index=True, width="stretch", height=35 * (len(sp) + 1) + 3,
+                             column_config=G.SPLIT_CFG)
+                st.caption("Home/away as listed by the league (many PLL weekends are at neutral sites). "
+                           "Opponent strength is the opponent's win % that season. Overtime is known from "
+                           "2021 on (play-by-play).")
+
+    if opp_tab.open:
+        with opp_tab:
+            if len(_tg) == 0:
+                st.info("No games in this context.")
+            else:
+                rows = [G.split_row(d_, o_) for o_, d_ in _tg.groupby("opponent_team_name")]
+                vs = pd.DataFrame([r for r in rows if r]).rename(columns={"Split": "Opponent"})
+                vs = vs.sort_values(["W%", "Margin/G"], ascending=False)
+                st.dataframe(vs, hide_index=True, width="stretch", height=35 * (len(vs) + 1) + 3,
+                             column_config=G.SPLIT_CFG)
+                ch = vs.sort_values("Margin/G")
+                import altair as alt
+                st.altair_chart(alt.Chart(ch).mark_bar(cornerRadiusEnd=4).encode(
+                    y=alt.Y("Opponent:N", sort=list(ch.Opponent), title=None),
+                    x=alt.X("Margin/G:Q", title="Scoring margin per game"),
+                    color=alt.condition("datum['Margin/G'] > 0", alt.value("#2e7d32"), alt.value("#c62828")),
+                    tooltip=["Opponent", "W-L", alt.Tooltip("Margin/G:Q", format="+.2f")]
+                ).properties(height=30 * len(ch) + 30), width="stretch")
+
+    if hist_tab.open:
+        with hist_tab:
+            if len(_tg_all) == 0:
+                st.info("No games for this team.")
+            else:
+                import altair as alt
+                rows = []
+                for s_, d_ in _tg_all.groupby("season"):
+                    r = G.split_row(d_, str(int(s_)))
+                    rows.append({"Season": r.pop("Split"), **r})
+                hist = pd.DataFrame(rows)
+                post = query_df("SELECT season, scores, scores_against FROM clean.team_game_stats_all "
+                                "WHERE team_id = ? AND competition_type = 'post'", [team_id], scoped=False)
+                if len(post):
+                    post = post.assign(w=lambda d: (d.scores > d.scores_against).astype(int))
+                    pr = post.groupby("season").w.agg(["sum", "size"])
+                    hist["Playoffs"] = hist.Season.map(
+                        lambda x: (f"{int(pr.loc[int(x), 'sum'])}-{int(pr.loc[int(x), 'size'] - pr.loc[int(x), 'sum'])}"
+                                   if int(x) in pr.index else "—"))
+                bars = hist[["Season", "Margin/G", "W-L"]].copy()
+                st.altair_chart(alt.Chart(bars).mark_bar(cornerRadiusEnd=4).encode(
+                    x=alt.X("Season:N", title=None), y=alt.Y("Margin/G:Q", title="Scoring margin per game"),
+                    color=alt.condition("datum['Margin/G'] > 0", alt.value(brand.COLOR.get(str(team_id), "#1565c0")),
+                                        alt.value("#9e9e9e")),
+                    tooltip=["Season", "W-L", alt.Tooltip("Margin/G:Q", format="+.2f")]
+                ).properties(height=230), width="stretch")
+                st.dataframe(hist.iloc[::-1], hide_index=True, width="stretch", column_config=G.SPLIT_CFG)
+                if len(post):
+                    st.caption(f"Playoff record, all seasons: {int(post.w.sum())}-{int(len(post) - post.w.sum())}. "
+                               "Season rows follow the regular-season / playoffs selector in the sidebar.")
+
+    if goalie_tab.open:
+        with goalie_tab:
+            gk = query_df("""
+                SELECT p.season, p.game_id, p.player_id, p.full_name, p.saves, p.goals_against, p.scores_against,
+                       t.scores AS team_scores, t.scores_against AS team_allowed
+                FROM clean.player_game_stats p
+                JOIN clean.team_game_stats t ON t.game_id = p.game_id AND t.team_id = p.team_id
+                WHERE p.team_id = ? AND p.position = 'G'
+            """, [team_id])
+            if selected_context != "Career" and len(gk):
+                gk = gk[gk["season"] == int(selected_context)]
+            if len(gk) == 0:
+                st.info("No goalie games in this context.")
+            else:
+                gk = gk.copy()
+                for c in ("saves", "goals_against", "team_scores", "team_allowed"):
+                    gk[c] = pd.to_numeric(gk[c], errors="coerce").fillna(0)
+                gk["faced"] = gk.saves + gk.goals_against
+                # Decision to the goalie who faced the most shots that game.
+                gk["of_record"] = gk.groupby("game_id").faced.rank(ascending=False, method="first") == 1
+                gk["w"] = gk.of_record & (gk.team_scores > gk.team_allowed)
+                gk["l"] = gk.of_record & (gk.team_scores < gk.team_allowed)
+                agg = gk.groupby(["player_id", "full_name"]).agg(
+                    GP=("game_id", "nunique"), Starts=("of_record", "sum"), W=("w", "sum"), L=("l", "sum"),
+                    Saves=("saves", "sum"), GA=("goals_against", "sum"), Faced=("faced", "sum"),
+                    Seasons=("season", lambda x: f"{int(x.min())}" if x.nunique() == 1 else f"{int(x.min())}-{int(x.max())}")
+                ).reset_index()
+                agg["Save %"] = agg.Saves / agg.Faced.where(agg.Faced > 0)
+                agg["GA/G"] = agg.GA / agg.GP
+                out = agg.rename(columns={"full_name": "Goalie"}).sort_values(["Starts", "GP"], ascending=False)
+                st.dataframe(out[["Goalie", "Seasons", "GP", "Starts", "W", "L", "Saves", "GA", "Faced", "Save %",
+                                  "GA/G"]], hide_index=True, width="stretch",
+                             column_config={"Save %": st.column_config.NumberColumn(format="percent"),
+                                            "GA/G": st.column_config.NumberColumn(format="%.2f"),
+                                            **{c: st.column_config.NumberColumn(format="%d")
+                                               for c in ["GP", "Starts", "W", "L", "Saves", "GA", "Faced"]}})
+                st.caption("A start and the decision go to the goalie who faced the most shots on goal that game. "
+                           "Faced = saves + goals against.")
 
     # ---- Season Trend ----
     st.markdown("### Team Season Trend")

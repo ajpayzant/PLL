@@ -4,12 +4,16 @@ The refresh workflow calls `snapshot()` for every upcoming game in the window; t
 before a game starts is the one graded. `grade()` joins finished games' box scores. Both files live
 under data/history/ and travel in the data release, so the History page needs no credentials.
 
-    data/history/games.parquet     one row per (game, snapshot): teams, projected scores/total/win prob
+    data/history/games.parquet     one row per (game, snapshot): teams, projected scores/total/win prob, the
+                                   balanced spread / total lines, each side's active ids, starting goalie and
+                                   override summary (for the Game page's Line history)
     data/history/players.parquet   one row per (game, snapshot, player, stat): mean, P(X>=k) k=1..6, line
 """
 from __future__ import annotations
 
 import datetime as dt
+import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +25,7 @@ from pll import model as M
 from pll import pricing as PR
 
 ROOT = Path(__file__).resolve().parents[1]
-HIST = ROOT / "data" / "history"
+HIST = Path(os.environ.get("PLL_HISTORY_DIR", ROOT / "data" / "history"))
 GAMES, PLAYERS = HIST / "games.parquet", HIST / "players.parquet"
 STATS = ["points", "goals", "assists", "shots", "shots_on_goal", "two_point_goals", "ground_balls",
          "caused_turnovers", "saves", "faceoffs_won"]
@@ -34,6 +38,29 @@ def _append(path: Path, new: pd.DataFrame) -> None:
     if path.exists():
         new = pd.concat([pd.read_parquet(path), new], ignore_index=True)
     new.to_parquet(path, index=False)
+
+
+def lineup_fields(lu: L.Lineup, gp, side: str) -> dict:
+    """What a snapshot keeps about one side's lineup: active ids, starting goalie (the model's pick when none is
+    set) and a JSON summary of saved overrides (ratings, team ratings, positions, goalie)."""
+    g = [p.player_id for p in gp.players if p.team_id == lu.team_id and p.pos == "G"]
+    ov = {}
+    if lu.source == "override":
+        ov = {k: v for k, v in (("ratings", lu.ratings), ("team", lu.team), ("positions", lu.positions),
+                                ("goalie", lu.goalie), ("adj", lu.adj)) if v}
+    return {f"{side}_players": json.dumps(list(lu.players)), f"{side}_goalie": g[0] if g else (lu.goalie or ""),
+            f"{side}_ov": json.dumps(ov, sort_keys=True, default=str)}
+
+
+def game_lines(sh, sa, mu_h: float, mu_a: float) -> dict:
+    """Balanced total and favourite spread (half-point lines) with their true probabilities, from the sims."""
+    sh, sa = np.asarray(sh, int), np.asarray(sa, int)
+    tot, mar = sh + sa, sh - sa
+    total = float(np.floor(np.median(tot)) + 0.5)
+    fm = mar if mu_h >= mu_a else -mar
+    spread = max(1.5, float(np.floor(np.median(fm)) + 0.5)) if np.median(fm) > 1 else 1.5
+    return dict(total_line=total, p_over=float((tot > total).mean()), fav=("home" if mu_h >= mu_a else "away"),
+                spread=spread, p_fav_cover=float((fm > spread).mean()))
 
 
 def snapshot(days: int = 8, n_sims: int = 10000, today: dt.date | None = None, hours: float | None = None) -> int:
@@ -61,7 +88,9 @@ def snapshot(days: int = 8, n_sims: int = 10000, today: dt.date | None = None, h
             if pd.Timestamp(g.start).tzinfo else None
         gr.append(dict(game_id=g.game_id, taken_at=taken, minutes_before=mins, date=g.date, start=g.start, home=g.home_team_id,
                        away=g.away_team_id, proj_home=gp.home_scores, proj_away=gp.away_scores, proj_total=gp.total,
-                       p_home=gp.home_win_prob, home_source=h.source, away_source=a.source))
+                       p_home=gp.home_win_prob, home_source=h.source, away_source=a.source,
+                       **game_lines(gp.sims_home, gp.sims_away, gp.home_scores, gp.away_scores),
+                       **lineup_fields(h, gp, "home"), **lineup_fields(a, gp, "away")))
         nm = L.names(m)
         for p in gp.players:
             for s in STATS:
@@ -82,6 +111,89 @@ def snapshot(days: int = 8, n_sims: int = 10000, today: dt.date | None = None, h
     _append(PLAYERS, pd.DataFrame(pr))
     print(f"history: saved {len(gr)} games, {len(pr)} player-stat rows ({taken})")
     return len(gr)
+
+
+def game_snapshots(game_id: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Every saved snapshot of one game, oldest first (games), and their player rows (mean per stat)."""
+    if not GAMES.exists():
+        return pd.DataFrame(), pd.DataFrame()
+    g = pd.read_parquet(GAMES)
+    g = g[g.game_id == game_id].sort_values("taken_at").drop_duplicates("taken_at", keep="last")
+    if g.empty or not PLAYERS.exists():
+        return g, pd.DataFrame()
+    p = pd.read_parquet(PLAYERS, columns=["game_id", "taken_at", "player_id", "name", "team_id", "pos", "stat", "mean"],
+                        filters=[("game_id", "==", game_id)])
+    return g.reset_index(drop=True), p
+
+
+def _ids(v) -> list:
+    try:
+        return list(json.loads(v)) if isinstance(v, str) and v else []
+    except ValueError:
+        return []
+
+
+def _ov(v) -> dict:
+    try:
+        return json.loads(v) if isinstance(v, str) and v else {}
+    except ValueError:
+        return {}
+
+
+def diffs(prev: pd.Series, cur: pd.Series, players: pd.DataFrame, names: dict | None = None,
+          n_moves: int = 3) -> list[str]:
+    """Plain-language changes between two consecutive snapshots of a game."""
+    names = dict(names or {})
+    if len(players):
+        names |= players.drop_duplicates("player_id").set_index("player_id").name.to_dict()
+    nm = lambda p: names.get(p, p)   # noqa: E731
+    out = []
+    for side in ("away", "home"):
+        team = cur[side]
+        a, b = _ids(prev.get(f"{side}_players")), _ids(cur.get(f"{side}_players"))
+        if a and b:
+            inn, outp = [p for p in b if p not in a], [p for p in a if p not in b]
+            if inn:
+                out.append(f"{team} in: " + ", ".join(nm(p) for p in inn))
+            if outp:
+                out.append(f"{team} out: " + ", ".join(nm(p) for p in outp))
+        g0, g1 = prev.get(f"{side}_goalie"), cur.get(f"{side}_goalie")
+        if isinstance(g0, str) and isinstance(g1, str) and g0 and g1 and g0 != g1:
+            out.append(f"{team} goalie: {nm(g0)} → {nm(g1)}")
+        if prev.get(f"{side}_source") != cur.get(f"{side}_source"):
+            out.append(f"{team} lineup source: {prev.get(f'{side}_source')} → {cur.get(f'{side}_source')}")
+        o0, o1 = _ov(prev.get(f"{side}_ov")), _ov(cur.get(f"{side}_ov"))
+        if o0 != o1:
+            bits = []
+            for k in sorted(set(o0) | set(o1)):
+                if o0.get(k) == o1.get(k):
+                    continue
+                if k == "ratings":
+                    r0, r1 = o0.get(k) or {}, o1.get(k) or {}
+                    for p in sorted(set(r0) | set(r1)):
+                        if r0.get(p) != r1.get(p):
+                            bits.append(f"{nm(p)} ratings " + ("cleared" if p not in r1 else
+                                        ", ".join(f"{a_} {v:.3g}" for a_, v in r1[p].items())))
+                elif k == "team":
+                    t1 = o1.get(k) or {}
+                    bits.append("team ratings " + (", ".join(f"{a_} {v:.2f}" for a_, v in t1.items()) or "cleared"))
+                elif k == "positions":
+                    p1 = o1.get(k) or {}
+                    bits.append("positions " + (", ".join(f"{nm(p)} {v}" for p, v in p1.items()) or "back to usual"))
+                elif k == "goalie":
+                    bits.append(f"goalie set to {nm(o1[k])}" if o1.get(k) else "goalie back to the model's pick")
+                else:
+                    bits.append(f"{k} changed")
+            out.append(f"{team} overrides: " + "; ".join(bits) if bits else f"{team} overrides changed")
+    if len(players) and {"taken_at", "stat"} <= set(players.columns):
+        pts = players[players.stat == "points"]
+        a = pts[pts.taken_at == prev.taken_at].set_index("player_id")["mean"]
+        b = pts[pts.taken_at == cur.taken_at].set_index("player_id")["mean"]
+        d = (b - a).dropna()
+        d = d[d.abs() >= 0.15].sort_values(key=abs, ascending=False).head(n_moves)
+        if len(d):
+            out.append("Biggest moves (points): " + ", ".join(f"{nm(p)} {a[p]:.2f} → {b[p]:.2f}" for p in d.index))
+    return out
 
 
 def latest_pregame() -> tuple[pd.DataFrame, pd.DataFrame]:

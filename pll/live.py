@@ -44,8 +44,28 @@ def schedule() -> pd.DataFrame:
     s["start"] = pd.to_datetime(s.game_date_guess, utc=True)
     s["date"] = s.start.dt.tz_convert("America/New_York").dt.date.astype(str)
     s["final"] = s.event_status_label.eq("final") & s.home_score.notna()
-    return s[["game_id", "season", "competition_type", "round_label", "official_week", "date", "start", "venue",
-              "location", "home_team_id", "away_team_id", "home_score", "away_score", "final"]].sort_values("start")
+    cols = ["game_id", "season", "competition_type", "round_label", "official_week", "date", "start", "venue",
+            "location", "home_team_id", "away_team_id", "home_score", "away_score", "final"]
+    return s[cols + (["slug"] if "slug" in s else [])].sort_values("start")
+
+
+_SCHED: dict = {}
+
+
+def _sched_cached() -> pd.DataFrame:
+    """schedule(), re-read only when the file changes (lineup lookups call it per team)."""
+    f = M.DATA / "game_schedule_all.parquet"
+    t = f.stat().st_mtime if f.exists() else 0.0
+    if _SCHED.get("t") != t:
+        _SCHED.update(t=t, s=schedule().set_index("game_id", drop=False))
+    return _SCHED["s"]
+
+
+def is_final(game_id: Optional[str]) -> bool:
+    if not game_id:
+        return False
+    s = _sched_cached()
+    return bool(game_id in s.index and s.final.get(game_id))
 
 
 def upcoming(days: int = 10, today: Optional[dt.date] = None) -> pd.DataFrame:
@@ -56,7 +76,9 @@ def upcoming(days: int = 10, today: Optional[dt.date] = None) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------- rosters
-def _gameday(game_id: str, team_id: str) -> List[str]:
+def _gameday(game_id: str, team_id: str, before=None) -> List[str]:
+    """The PLL gameday roster for (game, team). `before`: only a roster scraped before that time counts (a
+    pre-game view of a finished game must not see a roster collected after it)."""
     gd = REF / "gameday_rosters"
     if not gd.exists():
         return []
@@ -68,6 +90,10 @@ def _gameday(game_id: str, team_id: str) -> List[str]:
         g = g[(g.game_id == game_id) & (g.team_id == team_id)]
         if "is_active" in g:
             g = g[g.is_active.str.lower().ne("false")]
+        if before is not None and len(g):
+            if "scraped_at" not in g:
+                continue
+            g = g[pd.to_datetime(g.scraped_at, utc=True, errors="coerce") < pd.Timestamp(before)]
         if len(g):
             return [pid(x) for x in g.player_id]
     return []
@@ -142,7 +168,53 @@ def _roster_fill(model: M.PLLModel, team_id: str, keep: List[str], need: Dict[st
     return out
 
 
-def default_lineup(model: M.PLLModel, game_id: Optional[str], team_id: str) -> Lineup:
+_BOX: dict = {}
+
+
+def _box() -> pd.DataFrame:
+    f = M.DATA / "player_game_stats_all.parquet"
+    t = f.stat().st_mtime if f.exists() else 0.0
+    if _BOX.get("t") != t:
+        b = pd.read_parquet(f, columns=["game_id", "team_id", "player_id", "position", "saves", "goals_against"])
+        b["player_id"] = b.player_id.astype(str)
+        _BOX.update(t=t, b=b)
+    return _BOX["b"]
+
+
+def actual_lineup(game_id: str, team_id: str) -> Optional[Lineup]:
+    """The players who dressed in a finished game (box score), the goalie who faced the most shots, and the
+    positions they were listed at. None when the box score is missing."""
+    b = _box()
+    b = b[(b.game_id == game_id) & (b.team_id == team_id)]
+    if b.empty:
+        return None
+    gk = b[b.position == "G"].assign(sf=lambda d: pd.to_numeric(d.saves, errors="coerce").fillna(0)
+                                     + pd.to_numeric(d.goals_against, errors="coerce").fillna(0))
+    goalie = gk.sort_values("sf").player_id.iloc[-1] if len(gk) else None
+    pos = {p: v for p, v in zip(b.player_id, b.position) if v in ("A", "M", "FO", "SSDM", "LSM", "D", "G")}
+    return Lineup(team_id, b.player_id.drop_duplicates().tolist(), goalie, pos, source="actual")
+
+
+def pregame_lineup(model: M.PLLModel, game_id: Optional[str], team_id: str) -> Lineup:
+    """What the model would have projected the morning of a finished game, with nothing learned afterwards: a
+    gameday roster only if it was collected before the start, else the team's previous dressed lineup (today's
+    injury list and rosters describe the present, so they are not applied to past games)."""
+    start = _sched_cached().start.get(game_id) if game_id else None
+    gd = _gameday(game_id, team_id, before=start) if game_id and start is not None else []
+    if gd:
+        return Lineup(team_id, gd, source="gameday roster")
+    return Lineup(team_id, model._last_lineup(team_id), source="last game")
+
+
+def default_lineup(model: M.PLLModel, game_id: Optional[str], team_id: str, past: Optional[str] = None) -> Lineup:
+    """past: for a finished game, "actual" = the players who dressed, "projected" = the pre-game lineup
+    (pregame_lineup). None keeps the live logic below."""
+    if past and is_final(game_id):
+        if past == "actual":
+            a = actual_lineup(game_id, team_id)
+            if a is not None:
+                return a
+        return pregame_lineup(model, game_id, team_id)
     gd = _gameday(game_id, team_id) if game_id else []
     if gd:
         return Lineup(team_id, gd, source="gameday roster")
@@ -168,7 +240,7 @@ def default_lineup(model: M.PLLModel, game_id: Optional[str], team_id: str) -> L
     return Lineup(team_id, keep, source="last game", removed=removed)
 
 
-def lineup(model: M.PLLModel, game_id: Optional[str], team_id: str, date: str) -> Lineup:
+def lineup(model: M.PLLModel, game_id: Optional[str], team_id: str, date: str, past: Optional[str] = None) -> Lineup:
     key_game = game_id or f"custom-{date}"
     o = store.get(key_game, team_id)
     if o:
@@ -179,7 +251,7 @@ def lineup(model: M.PLLModel, game_id: Optional[str], team_id: str, date: str) -
                       team={k: float(v) for k, v in (o.get("team") or {}).items()},
                       ratings={k: {a: float(b) for a, b in v.items()} for k, v in (o.get("ratings") or {}).items()
                                if v})
-    return default_lineup(model, game_id, team_id)
+    return default_lineup(model, game_id, team_id, past)
 
 
 def save_lineup(game_id: Optional[str], date: str, lu: Optional[Lineup]) -> None:

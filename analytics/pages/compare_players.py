@@ -20,7 +20,6 @@ lacrosse.
 
 from __future__ import annotations
 
-import plotly.express as px
 import streamlit as st
 
 import pandas as pd
@@ -28,9 +27,9 @@ import pandas as pd
 from analytics import page as P
 from analytics import people
 from analytics.db import query_df
+from analytics.ui import section as ui_section
 from analytics.ui import (
     safe_bar_chart, display_comparison_matrix, pretty_col,
-    clean_chart_x, standardize_chart,
 )
 
 ctx = P.init_page(
@@ -183,30 +182,41 @@ else:
         orientation="h"
     )
 
-    st.markdown("### Season Trend")
-
+    ui_section("Career arc", "Season by season for each player. Pick the stat; PAR/g is points added per "
+               "game above a replacement player at his position (seasons with play-by-play or box scores).")
     compare_seasons = query_df(f"""
-        SELECT season, full_name, position, games, points, goals, assists, shots,
-               ground_balls, caused_turnovers, points_per_game, goals_per_game,
-               assists_per_game, shots_per_game
+        SELECT season, player_id, full_name, position, games, points_per_game, goals_per_game,
+               assists_per_game, shots_per_game, shot_pct_calc, ground_balls_per_game,
+               caused_turnovers_per_game, turnovers_per_game, faceoff_pct_calc, save_pct_calc
         FROM marts.player_season_stats
         WHERE player_id IN ({placeholders})
         ORDER BY season, full_name
     """, player_ids)
-
-    trend_metric = st.selectbox(
-        "Season trend metric",
-        options=[c for c in ["points_per_game", "goals_per_game", "assists_per_game", "shots_per_game"] if c in compare_seasons.columns],
-        format_func=pretty_col,
-        key="player_compare_trend_metric"
-    )
-
-    if len(compare_seasons) > 0 and trend_metric:
-        plot_df = clean_chart_x(compare_seasons, "season")
-        fig = px.line(
-            plot_df, x="season", y=trend_metric, color="full_name", markers=True,
-            title=f"Player Season Trend — {pretty_col(trend_metric)}",
-            labels={c: pretty_col(c) for c in plot_df.columns}
-        )
-        fig = standardize_chart(fig, category_x=True)
-        st.plotly_chart(fig, width="stretch")
+    ARC = {"Points / game": ("points_per_game", ".2f"), "PAR / game": ("par_rep", "+.2f"),
+           "Goals / game": ("goals_per_game", ".2f"), "Assists / game": ("assists_per_game", ".2f"),
+           "Shots / game": ("shots_per_game", ".2f"), "Shot %": ("shot_pct_calc", ".1%"),
+           "Ground balls / game": ("ground_balls_per_game", ".2f"),
+           "Caused turnovers / game": ("caused_turnovers_per_game", ".2f"),
+           "Turnovers / game": ("turnovers_per_game", ".2f"), "Faceoff %": ("faceoff_pct_calc", ".1%"),
+           "Save %": ("save_pct_calc", ".1%")}
+    if len(compare_seasons):
+        from analytics import pbp as _pbp
+        _ps = _pbp.ratings()[0][["season", "player_id", "par_rep"]]
+        arc = compare_seasons.merge(_ps, on=["season", "player_id"], how="left")
+        roles_here = set(arc.position.dropna())
+        default_arc = ("Save %" if roles_here == {"G"} else "Faceoff %" if roles_here == {"FO"}
+                       else "Ground balls / game" if roles_here <= {"D", "LSM", "SSDM"} else "Points / game")
+        avail = [k for k, (c, _) in ARC.items() if c in arc and pd.to_numeric(arc[c], errors="coerce").notna().any()]
+        pick = st.selectbox("Stat", avail, index=avail.index(default_arc) if default_arc in avail else 0,
+                            key="player_compare_arc_stat")
+        col, fmt = ARC[pick]
+        arc[col] = pd.to_numeric(arc[col], errors="coerce")
+        arc = arc.dropna(subset=[col]).assign(Season=lambda d: d.season.astype(int).astype(str))
+        import altair as alt
+        st.altair_chart(alt.Chart(arc).mark_line(point=alt.OverlayMarkDef(size=70), strokeWidth=2).encode(
+            x=alt.X("Season:N", title=None, sort=sorted(arc.Season.unique())),
+            y=alt.Y(f"{col}:Q", title=pick, axis=alt.Axis(format=fmt.replace("+", ""))),
+            color=alt.Color("full_name:N", title=None, legend=alt.Legend(orient="top")),
+            tooltip=[alt.Tooltip("full_name:N", title="Player"), "Season", alt.Tooltip("games:Q", title="Games"),
+                     alt.Tooltip(f"{col}:Q", title=pick, format=fmt)]).properties(height=320), width="stretch")
+        st.caption("Seasons with no value for the stat are left out (a faceoff % needs faceoffs taken).")

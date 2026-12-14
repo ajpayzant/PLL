@@ -15,11 +15,13 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+from analytics import games as G
 from analytics import metrics as M
 from analytics import page as P
 from analytics import segments
 from analytics import ui
 from analytics.db import schedule_display_table
+from pll.ui import flow as pfl
 
 ctx = P.init_page(
     "Schedule & results",
@@ -83,6 +85,38 @@ for col, stage in zip(k, ["Final", "Upcoming", "Awaiting stats"]):
 with k[3]:
     ui.stat_card("Scheduled Games", f"{len(sched):,}")
 
+# Results cards: decided from the final scores; overtime from play-by-play (a fifth period, 2021 on).
+fin = sched[sched["stage"] == "Final"].copy()
+if len(fin):
+    fin["a"] = pd.to_numeric(fin["away_score"], errors="coerce")
+    fin["h"] = pd.to_numeric(fin["home_score"], errors="coerce")
+    fin = fin.dropna(subset=["a", "h"])
+    fin["margin"] = (fin["h"] - fin["a"]).abs()
+    fin["ot"] = fin["slug"].map(G.overtime()) if "slug" in fin else pd.NA
+if len(fin):
+    big = fin.sort_values(["margin", "game_date_guess"], ascending=[False, True]).iloc[0]
+    winner, loser = ((big.home_team_name, big.away_team_name) if big.h > big.a
+                     else (big.away_team_name, big.home_team_name))
+    hi_s, lo_s = int(max(big.h, big.a)), int(min(big.h, big.a))
+    tot = fin["a"] + fin["h"]
+    high = fin.loc[tot.idxmax()]
+    known_ot = fin["ot"].dropna()
+    r = pfl(4, 240, key="sched_results")
+    with r[0]:
+        ui.stat_card("Biggest win", f"{int(big.margin)} scores",
+                     sub=f"{winner} {hi_s}-{lo_s} {loser}" + (f" · {pd.to_datetime(big.game_date_guess):%b %d}"
+                                                             if pd.notna(pd.to_datetime(big.game_date_guess, errors='coerce')) else ""))
+    with r[1]:
+        ui.stat_card("Overtime", f"{int(known_ot.astype(bool).sum())} games" if len(known_ot) else "—",
+                     sub=(f"{known_ot.astype(bool).mean():.0%} of {len(known_ot)} games with play-by-play"
+                          if len(known_ot) else "overtime is read from play-by-play (2021 on)"))
+    with r[2]:
+        one = int((fin["margin"] <= 1).sum())
+        ui.stat_card("One-score games", f"{one}", sub=f"{one / len(fin):.0%} of finals")
+    with r[3]:
+        ui.stat_card("Highest scoring", f"{int(tot.max())} combined",
+                     sub=f"{high.away_team_name} {int(high.a)} at {high.home_team_name} {int(high.h)}")
+
 awaiting = int((sched["stage"] == "Awaiting stats").sum())
 if awaiting:
     ui.note_box(
@@ -109,6 +143,9 @@ if {"away_score", "home_score"}.issubset(display.columns):
         + home.fillna(0).astype("Int64").astype(str),
         "—",
     )
+    if "slug" in display.columns:
+        went_ot = display["slug"].map(G.overtime()).fillna(False).astype(bool)
+        display["result"] = np.where(played & went_ot, display["result"] + " OT", display["result"])
 
 cols = M.existing(display, [
     "game_number", "game_date_guess", "competition_type", "round_label",

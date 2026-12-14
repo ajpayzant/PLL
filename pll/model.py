@@ -214,6 +214,7 @@ class GameProjection:
     margin: float
     sims_home: np.ndarray = field(repr=False, default=None)
     sims_away: np.ndarray = field(repr=False, default=None)
+    sims_ot: np.ndarray = field(repr=False, default=None)    # True where regulation ended level (OT goal)
     players: List[PlayerLine] = field(default_factory=list)
     detail: Dict = field(default_factory=dict)
 
@@ -858,7 +859,7 @@ class PLLModel:
         hw = rng.random(n) < ph_win
         sh = sh + (tie & hw)
         sa = sa + (tie & ~hw)
-        gp.sims_home, gp.sims_away = sh, sa
+        gp.sims_home, gp.sims_away, gp.sims_ot = sh, sa, tie
         gp.home_win_prob = float(np.mean(sh > sa))   # one distribution for ML / spread / total
         # game faceoffs follow this sim's total scores (+ fitted residual noise), shared by both specialists
         game_fo = np.maximum(np.round(self._fo_a + self._fo_b * (sh + sa) + rng.normal(0, self._fo_sd, n)), 0).astype(int)

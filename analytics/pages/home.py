@@ -214,9 +214,9 @@ DESTINATIONS = [
     ("Who leads the league?", "leaderboards", "Leaderboards",
      "Every count and rate stat, by season, position and games played."),
     ("How did a game unfold?", "game", "Game Center",
-     "Scoring flow, runs, box score and shot map for any game."),
-    ("Faceoffs and goaltending?", "specialists", "Goalies & faceoffs",
-     "The specialist roles headline production stats hide."),
+     "Scoring flow, runs, box score, shots, scoring summary and penalties for any game."),
+    ("Goalies, faceoffs, poles?", "specialists", "Specialists",
+     "Goalies, faceoff men and defensive specialists: the roles headline production stats hide."),
     ("Player A or player B?", "compare_players", "Compare players",
      "Side by side on the same stats, with PAR."),
 ]

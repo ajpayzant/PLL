@@ -53,7 +53,7 @@ SECTIONS = {
     "Players": [("ratings", "player_ratings.py", "Player ratings (PAR)", ":material/format_list_numbered:"),
                 ("players", "player_profiles.py", "Player profiles", ":material/person:"),
                 ("assists", "assist_network.py", "Assist network", ":material/hub:"),
-                ("specialists", "specialists.py", "Goalies & faceoffs", ":material/shield:"),
+                ("specialists", "specialists.py", "Specialists", ":material/shield:"),
                 ("compare_players", "compare_players.py", "Compare players", ":material/people:")],
     "Reference": [("guide", "data_guide.py", "Stat definitions", ":material/menu_book:"),
                   ("rankings", "player_rankings.py", "Role percentiles (old)", ":material/history:"),

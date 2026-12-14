@@ -2,9 +2,13 @@
 
     python research/backtest.py                     # 2023-2026 regular + playoffs
     python research/backtest.py --seasons 2026 --sims 4000
+    python research/backtest.py --seasons 2026 --lineups projected --tag app2026_projected
 
 For every weekend: fit on games strictly before it, project each game with the players who actually
-dressed (and the goalie who actually started), and record game and player predictions. Scored against:
+dressed (and the goalie who actually started), and record game and player predictions. With
+--lineups projected each game instead uses the lineup the model would have projected that morning
+(pll/live.pregame_lineup: a gameday roster collected before the start, else the team's previous dressed
+lineup; no box-score knowledge), the honest "what the app showed" test. Scored against:
     games    coin flip / league-average total; and the old engine's numbers where available
              (old engine comparison removed with the old engine)
     players  each player's own EWM (half-life 8), the naive baseline the old engine lost to
@@ -40,12 +44,12 @@ def _prep():
 
 
 def _worker(args):
-    weekends, n_sims = args
+    weekends, n_sims, lineups = args
     data, g, P = _prep()
-    return _run_weekends(data, g, P, weekends, n_sims)
+    return _run_weekends(data, g, P, weekends, n_sims, lineups)
 
 
-def run(seasons, n_sims, tag, workers=1):
+def run(seasons, n_sims, tag, workers=1, lineups="actual"):
     data, g, P = _prep()
     weekends = sorted(g[g.season.isin(seasons)].weekend.unique())
     if workers > 1:
@@ -53,11 +57,11 @@ def run(seasons, n_sims, tag, workers=1):
         chunks = [weekends[i::workers] for i in range(workers)]
         games, players = [], []
         with ProcessPoolExecutor(workers) as ex:
-            for gs, ps in ex.map(_worker, [(c, n_sims) for c in chunks]):
+            for gs, ps in ex.map(_worker, [(c, n_sims, lineups) for c in chunks]):
                 games += gs
                 players += ps
     else:
-        games, players = _run_weekends(data, g, P, weekends, n_sims)
+        games, players = _run_weekends(data, g, P, weekends, n_sims, lineups)
     G, Pp = pd.DataFrame(games).sort_values(["weekend", "game_id"]), pd.DataFrame(players)
     OUT.mkdir(exist_ok=True)
     G.to_parquet(OUT / f"v2_{tag}_games.parquet", index=False)
@@ -65,7 +69,8 @@ def run(seasons, n_sims, tag, workers=1):
     return summarize(G, Pp, tag)
 
 
-def _run_weekends(data, g, P, weekends, n_sims):
+def _run_weekends(data, g, P, weekends, n_sims, lineups="actual"):
+    from pll import live as L
     games, players = [], []
     t0 = time.time()
     for wi, w in enumerate(weekends):
@@ -82,12 +87,20 @@ def _run_weekends(data, g, P, weekends, n_sims):
             gk = gp_[gp_.pos == "G"].assign(sf=lambda d: d.saves.fillna(0) + d.goals_against.fillna(0))
             hg = gk[gk.team_id == r.home_team_id].sort_values("sf").player_id.tail(1).tolist()
             ag = gk[gk.team_id == r.away_team_id].sort_values("sf").player_id.tail(1).tolist()
-            pr = model.project(r.home_team_id, r.away_team_id, str(r.date.date()),
-                               hp.player_id.tolist(), ap.player_id.tolist(),
-                               hg[0] if hg else None, ag[0] if ag else None,
-                               positions=dict(zip(gp_.player_id.astype(str), gp_.pos)),
-                               playoff=(r.competition_type == "post"))
+            if lineups == "projected":
+                hl, al = L.pregame_lineup(model, r.game_id, r.home_team_id), L.pregame_lineup(model, r.game_id, r.away_team_id)
+                pr = model.project(r.home_team_id, r.away_team_id, str(r.date.date()), hl.players, al.players,
+                                   None, None, playoff=(r.competition_type == "post"))
+                src = (hl.source, al.source)
+            else:
+                pr = model.project(r.home_team_id, r.away_team_id, str(r.date.date()),
+                                   hp.player_id.tolist(), ap.player_id.tolist(),
+                                   hg[0] if hg else None, ag[0] if ag else None,
+                                   positions=dict(zip(gp_.player_id.astype(str), gp_.pos)),
+                                   playoff=(r.competition_type == "post"))
+                src = ("actual", "actual")
             games.append(dict(season=r.season, weekend=w, game_id=r.game_id, home=r.home_team_id, away=r.away_team_id,
+                              home_source=src[0], away_source=src[1],
                               p_home=pr.home_win_prob, p_home_analytic=float(M.norm.cdf(pr.margin / model._margin_sigma)),
                               pred_h=pr.home_scores, pred_a=pr.away_scores, pred_total=pr.total, pred_margin=pr.margin,
                               sim_total=float(np.mean(pr.sims_home + pr.sims_away)),
@@ -165,5 +178,6 @@ if __name__ == "__main__":
     ap.add_argument("--sims", type=int, default=4000)
     ap.add_argument("--tag", default="main")
     ap.add_argument("--workers", type=int, default=1)
+    ap.add_argument("--lineups", choices=["actual", "projected"], default="actual")
     a = ap.parse_args()
-    run([int(x) for x in a.seasons.split(",")], a.sims, a.tag, a.workers)
+    run([int(x) for x in a.seasons.split(",")], a.sims, a.tag, a.workers, a.lineups)

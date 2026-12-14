@@ -2,6 +2,7 @@
 
     python research/backtest.py --seasons 2026 --sims 4000 --tag app2026 --workers 4
     python research/pack_history_backtest.py --tag app2026 --season 2026
+    python research/pack_history_backtest.py --tag app2026_projected --season 2026 --mode projected
 
 Games: projected scores / total / home win prob vs the final. Players: each stat's balanced .5 line from the
 simulated ladder, the model's P(over) at that line, and whether it went over.
@@ -22,7 +23,7 @@ from pll import model as M  # noqa: E402
 from pll.history import STATS  # noqa: E402
 
 
-def main(tag: str, season: int) -> None:
+def main(tag: str, season: int, mode: str = "actual") -> None:
     src, out = ROOT / "research" / "backtests", ROOT / "research" / "results"
     G = pd.read_parquet(src / f"v2_{tag}_games.parquet")
     Pp = pd.read_parquet(src / f"v2_{tag}_players.parquet")
@@ -30,7 +31,7 @@ def main(tag: str, season: int) -> None:
     games = pd.DataFrame(dict(game_id=g.game_id, date=g.date, home=g.home, away=g.away, proj_home=g.pred_h,
                               proj_away=g.pred_a, proj_total=g.pred_total, p_home=g.p_home, home_score=g.act_h,
                               away_score=g.act_a, home_win=g.home_win.astype(int), total=g.total,
-                              home_source="actual", away_source="actual"))
+                              home_source=g.get("home_source", "actual"), away_source=g.get("away_source", "actual")))
     P = Pp[Pp.stat.isin(STATS)].copy()
     ks = sorted(int(c[2:]) for c in P.columns if c.startswith("ge"))
     ge = P[[f"ge{k}" for k in ks]].to_numpy()
@@ -42,8 +43,11 @@ def main(tag: str, season: int) -> None:
     P["name"] = P.player_id.map(box.drop_duplicates("player_id").set_index("player_id").full_name)
     P = P[["game_id", "player_id", "name", "pos", "stat", "mean", "line", "actual", "over", "p_over"]]
     out.mkdir(exist_ok=True)
-    games.to_parquet(out / f"backtest_{season}_games.parquet", index=False)
-    P.to_parquet(out / f"backtest_{season}_players.parquet", index=False)
+    suf = "" if mode == "actual" else f"_{mode}"
+    P = P.merge(Pp[["game_id", "player_id"]].drop_duplicates().merge(
+        box[["game_id", "player_id", "team_id"]].drop_duplicates(["game_id", "player_id"]), how="left"), how="left")
+    games.to_parquet(out / f"backtest_{season}{suf}_games.parquet", index=False)
+    P.to_parquet(out / f"backtest_{season}{suf}_players.parquet", index=False)
     print(f"{len(games)} games, {len(P)} player-stat rows -> {out}")
 
 
@@ -51,5 +55,6 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--tag", default="app2026")
     ap.add_argument("--season", type=int, default=2026)
+    ap.add_argument("--mode", choices=["actual", "projected"], default="actual")
     a = ap.parse_args()
-    main(a.tag, a.season)
+    main(a.tag, a.season, a.mode)
