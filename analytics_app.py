@@ -13,6 +13,10 @@ from pathlib import Path
 
 import streamlit as st
 
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pll.freshness import ensure_fresh  # noqa: E402
+ensure_fresh(Path(__file__).resolve().parent)   # new library code after a push (see pll/freshness.py)
 from analytics import page as P
 from pll import cloud, ui
 

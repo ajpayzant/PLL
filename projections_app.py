@@ -19,6 +19,10 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+import sys as _sys  # noqa: E402
+_sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pll.freshness import ensure_fresh  # noqa: E402
+ensure_fresh(Path(__file__).resolve().parent)   # new library code after a push (see pll/freshness.py)
 from pll import boss, cloud, fits, history
 from pll import live as L
 from pll import model as M
