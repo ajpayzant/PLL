@@ -28,7 +28,9 @@ _cache: dict = {"at": 0.0, "data": None}
 
 
 def _secret(name: str) -> str | None:
-    v = os.environ.get(name.upper())
+    # GitHub Actions: GIST_ID / GIST_TOKEN repo secrets (GITHUB_TOKEN is reserved there)
+    v = os.environ.get("GIST_TOKEN") if name == "github_token" else None
+    v = v or os.environ.get(name.upper())
     if v:
         return v
     try:

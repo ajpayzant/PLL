@@ -2779,7 +2779,28 @@ def page_history():
     c.metric("Win-prob score", f"{((g.p_home - g.home_win) ** 2).mean():.3f}",
              help="Brier score: 0 = perfect, 0.250 = coin flip. Lower is better.")
     d.metric("Avg miss on total", f"{(g.proj_total - g.total).abs().mean():.1f} goals")
-    t1, t2, t3 = st.tabs(["Games", "Player props", "Calibration"], key="hist_tab", on_change="rerun")
+    t1, t2, t3, t4 = st.tabs(["Games", "Player props", "Calibration", "Prop grading"], key="hist_tab", on_change="rerun")
+    with t4:
+        if t4.open:
+            from pll import propgrade
+            try:
+                if src == "2026 backtest":      # backtest stored only each player-stat's balanced line
+                    gi = g.set_index("game_id")
+                    q = p.dropna(subset=["p_over"])
+                    Lg = pd.DataFrame({"date": q.game_id.map(gi.date), "game_id": q.game_id, "player": q.player_id,
+                                       "Player": q.name, "Team": "", "Opp": "", "Pos": q.pos, "stat": q.stat,
+                                       "line": q.line, "balanced": True, "p_over": q.p_over, "actual": q.actual,
+                                       "over": q.over})
+                else:
+                    Lg = history.lines(g, p)
+            except Exception as e:  # noqa: BLE001
+                Lg = pd.DataFrame()
+                st.caption(f"Prop grading unavailable: {e}")
+            note = ("Final pre-game prices: the last projection saved before each game started, with the lineup and "
+                    "rating overrides saved at that time." if src != "2026 backtest" else
+                    "2026 backtest: each player-stat's balanced line only (no team split). Live games also grade "
+                    "every ladder rung, with team and override splits.")
+            propgrade.render(Lg, LONG, key="pg_" + ("bt" if src == "2026 backtest" else "live"), source_note=note)
     with t1:
         if t1.open:
             st.dataframe(pd.DataFrame({

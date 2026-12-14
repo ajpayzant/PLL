@@ -26,6 +26,7 @@ GAMES, PLAYERS = HIST / "games.parquet", HIST / "players.parquet"
 STATS = ["points", "goals", "assists", "shots", "shots_on_goal", "two_point_goals", "ground_balls",
          "caused_turnovers", "saves", "faceoffs_won"]
 KMAX = 6
+LADMAX = 30          # full ladder saved (P(X>=k), k=1..30) so every line can be graded
 
 
 def _append(path: Path, new: pd.DataFrame) -> None:
@@ -35,9 +36,15 @@ def _append(path: Path, new: pd.DataFrame) -> None:
     new.to_parquet(path, index=False)
 
 
-def snapshot(days: int = 8, n_sims: int = 10000, today: dt.date | None = None) -> int:
-    """Project every unplayed game in the next `days` days with its current default/override lineup."""
+def snapshot(days: int = 8, n_sims: int = 10000, today: dt.date | None = None, hours: float | None = None) -> int:
+    """Project every unplayed game in the next `days` days (or, with `hours`, only games starting within that many
+    hours: the near-game freeze) with its current default/override lineup. The last snapshot before a game starts
+    is the one graded."""
     up = L.upcoming(days, today)
+    if hours is not None and not up.empty:
+        now = pd.Timestamp.now(tz="UTC")
+        st_ = pd.to_datetime(up.start, utc=True)
+        up = up[(st_ > now) & (st_ <= now + pd.Timedelta(hours=hours))]
     if up.empty:
         print("history: no upcoming games")
         return 0
@@ -50,7 +57,9 @@ def snapshot(days: int = 8, n_sims: int = 10000, today: dt.date | None = None) -
         h = L.lineup(m, g.game_id, g.home_team_id, g.date)
         a = L.lineup(m, g.game_id, g.away_team_id, g.date)
         gp = L.project(m, h, a, g.date, playoff=g.competition_type == "post")
-        gr.append(dict(game_id=g.game_id, taken_at=taken, date=g.date, start=g.start, home=g.home_team_id,
+        mins = round((pd.Timestamp(g.start).tz_convert("UTC") - pd.Timestamp(taken)).total_seconds() / 60) \
+            if pd.Timestamp(g.start).tzinfo else None
+        gr.append(dict(game_id=g.game_id, taken_at=taken, minutes_before=mins, date=g.date, start=g.start, home=g.home_team_id,
                        away=g.away_team_id, proj_home=gp.home_scores, proj_away=gp.away_scores, proj_total=gp.total,
                        p_home=gp.home_win_prob, home_source=h.source, away_source=a.source))
         nm = L.names(m)
@@ -64,6 +73,10 @@ def snapshot(days: int = 8, n_sims: int = 10000, today: dt.date | None = None) -
                          team_id=p.team_id, pos=p.pos, stat=s, mean=float(p.mean[s]),
                          line=PR.balanced_line(PR.ladder(d, PR.ladder_len(d))))
                 r.update({f"ge{k}": lad[k - 1] for k in range(1, KMAX + 1)})
+                r["ladder"] = [float(x) for x in PR.ladder(d, max(LADMAX, PR.ladder_len(d)))]
+                lu_ = h if p.team_id == g.home_team_id else a
+                r["player_ov"] = bool(lu_.source == "override" and (p.player_id in (lu_.adj or {})
+                                                                      or p.player_id in (lu_.ratings or {})))
                 pr.append(r)
     _append(GAMES, pd.DataFrame(gr))
     _append(PLAYERS, pd.DataFrame(pr))
@@ -82,6 +95,34 @@ def latest_pregame() -> tuple[pd.DataFrame, pd.DataFrame]:
     return g, p
 
 
+def lines(g: pd.DataFrame | None = None, p: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Graded pre-game props, one row per priced line (each stat's balanced line and every rung priced 3-97%):
+    date, game_id, player, Player, Team, Opp, Pos, stat, line, balanced, p_over, actual, over, minutes_before,
+    player_ov, team_ov. The layout the Prop grading tab reads."""
+    if g is None:
+        g, p = graded()
+    if g is None or g.empty or p is None or p.empty:
+        return pd.DataFrame()
+    gi = g.set_index("game_id")
+    rows = []
+    for r in p.itertuples(index=False):
+        lad = list(r.ladder) if hasattr(r, "ladder") and r.ladder is not None and len(r.ladder) else \
+            [getattr(r, f"ge{k}") for k in range(1, KMAX + 1)]
+        home = gi.home.get(r.game_id)
+        team_ov = (gi.home_source.get(r.game_id) if r.team_id == home else gi.away_source.get(r.game_id)) == "override"
+        base = dict(date=gi.date.get(r.game_id), game_id=r.game_id, player=r.player_id, Player=r.name, Team=r.team_id,
+                    Opp=gi.away.get(r.game_id) if r.team_id == home else home, Pos=r.pos, stat=r.stat, mean=r.mean,
+                    actual=float(r.actual), minutes_before=gi.minutes_before.get(r.game_id) if "minutes_before" in gi else None,
+                    player_ov=bool(getattr(r, "player_ov", False) or False), team_ov=bool(team_ov))
+        for k in range(1, len(lad) + 1):
+            pk = float(lad[k - 1])
+            bal = abs((k - .5) - r.line) < 1e-9
+            if not bal and not (.03 < pk < .97):
+                continue
+            rows.append({**base, "line": k - .5, "balanced": bal, "p_over": pk, "over": int(r.actual >= k)})
+    return pd.DataFrame(rows)
+
+
 def graded() -> tuple[pd.DataFrame, pd.DataFrame]:
     """Pre-game snapshots joined to final results (games) and box scores (players)."""
     g, p = latest_pregame()
@@ -96,6 +137,11 @@ def graded() -> tuple[pd.DataFrame, pd.DataFrame]:
     box = P[["game_id", "player_id"] + STATS].melt(["game_id", "player_id"], var_name="stat", value_name="actual")
     p = p.merge(box.dropna(), on=["game_id", "player_id", "stat"])
     p["over"] = (p.actual > p.line).astype(int)
-    p["p_over"] = [r[f"ge{int(np.floor(r.line)) + 1}"] if np.floor(r.line) + 1 <= KMAX else np.nan
-                   for r in p.itertuples()]
+    def _pov(r):
+        k = int(np.floor(r["line"])) + 1
+        lad = r.get("ladder")
+        if lad is not None and len(lad) >= k:
+            return float(lad[k - 1])
+        return r.get(f"ge{k}", np.nan) if k <= KMAX else np.nan
+    p["p_over"] = [_pov(r) for r in p.to_dict("records")]
     return g, p

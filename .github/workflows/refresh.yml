@@ -23,6 +23,10 @@ on:
     - cron: "0 12 * * *"      # daily 8am ET: finished games, stat corrections
     - cron: "0 16 * * 4,5,6"  # Thu-Sat noon ET: gameday rosters
     - cron: "0 21 * * 4,5,6"  # Thu-Sat 5pm ET: gameday rosters
+    # game windows (Fri-Sun ~noon-11pm ET): hourly, so the last saved projection is under an hour before puck drop
+    # and carries the latest saved overrides; the season gate skips these off season
+    - cron: "40 15-23 * * 5,6,0"
+    - cron: "40 0-3 * * 6,0,1"
 
 permissions:
   contents: write
@@ -39,6 +43,9 @@ jobs:
       PYTHONUTF8: "1"
       GH_TOKEN: ${{ github.token }}
       PLL_BEARER_TOKEN: ${{ secrets.PLL_BEARER_TOKEN }}
+      # the same gist the apps save overrides to, so saved pre-game projections include them (optional)
+      GIST_ID: ${{ secrets.GIST_ID }}
+      GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
       PLL_COMPETITION_TYPE: regular
       PLL_POSTSEASON_TYPES: post
       PLL_DATA_SYNC: "0"
