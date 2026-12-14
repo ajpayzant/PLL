@@ -25,7 +25,7 @@ from pll import model as M
 from pll import pricing as PR
 from pll import sgp, store, ui
 
-st.set_page_config(page_title="PLL Projections", page_icon="🥍", layout="wide")
+st.set_page_config(page_title="PLL Projections", page_icon=str(Path(__file__).resolve().parent / "assets" / "pll_icon.png"), layout="wide")
 ui.setup()
 from pll import brand  # noqa: E402
 brand.sidebar_logo()

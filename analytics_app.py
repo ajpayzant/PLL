@@ -16,7 +16,7 @@ import streamlit as st
 from analytics import page as P
 from pll import cloud, ui
 
-st.set_page_config(page_title="PLL Analytics", page_icon="🥍", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="PLL Analytics", page_icon=str(Path(__file__).resolve().parent / "assets" / "pll_icon.png"), layout="wide", initial_sidebar_state="expanded")
 ui.setup()
 
 
