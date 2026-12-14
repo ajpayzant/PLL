@@ -20,7 +20,7 @@ ensure_fresh(Path(__file__).resolve().parent)   # new library code after a push 
 from analytics import page as P
 from pll import cloud, ui
 
-st.set_page_config(page_title="PLL Analytics", page_icon=str(Path(__file__).resolve().parent / "assets" / "pll_icon.png"), layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="PLL Analytics", page_icon="data:image/png;base64," + __import__("base64").b64encode((Path(__file__).resolve().parent / "assets" / "pll_icon.png").read_bytes()).decode(), layout="wide", initial_sidebar_state="expanded")
 ui.setup()
 
 
