@@ -196,11 +196,13 @@ def actual_lineup(game_id: str, team_id: str) -> Optional[Lineup]:
 
 
 def pregame_lineup(model: M.PLLModel, game_id: Optional[str], team_id: str) -> Lineup:
-    """What the model would have projected the morning of a finished game, with nothing learned afterwards: a
-    gameday roster only if it was collected before the start, else the team's previous dressed lineup (today's
-    injury list and rosters describe the present, so they are not applied to past games)."""
-    start = _sched_cached().start.get(game_id) if game_id else None
-    gd = _gameday(game_id, team_id, before=start) if game_id and start is not None else []
+    """What the model would have projected the morning of a finished game, with nothing learned afterwards: the
+    league's published gameday roster for the game (premierlacrosseleague.com/gameday-rosters is posted before
+    the start and lists only the pre-game roster; our weekly scrapes of it were often saved days later but carry no
+    post-game information: 99.7% of players who played are on it, ~1 listed player a game doesn't play), else the
+    team's previous dressed lineup (today's injury list and rosters describe the present, so they are not
+    applied to past games)."""
+    gd = _gameday(game_id, team_id) if game_id else []
     if gd:
         return Lineup(team_id, gd, source="gameday roster")
     return Lineup(team_id, model._last_lineup(team_id), source="last game")
