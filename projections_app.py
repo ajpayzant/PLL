@@ -2756,6 +2756,39 @@ def field_html(ids: list, tbl: pd.DataFrame, pl: pd.DataFrame, left_t: int, game
             f"<div class='fld-leg'>{leg}<span>· numbers = projected season total and games</span></div>")
 
 
+def team_groups_html(ids: list, tbl: pd.DataFrame, pl: pd.DataFrame, games_: dict, starts_: dict, natural: dict) -> str:
+    """Position-group cards for the season depth chart: each group's active players with projected season totals,
+    count vs a usual gameday roster, injury / part-time / out-of-position tags (same cards as the Lineups page)."""
+    from pll import season as S
+    cols = []
+    for lab, poss in DEPTH_GROUPS:
+        grp = [p for p in ids if tbl.pos.get(p, "M") in poss]
+        want = 0 if "G" in poss else sum(S.POS_SHAPE.get(x, 0) for x in poss)
+        stat, slab = ROLE_SEASON.get(poss[0], ("points", "PTS"))
+        val = lambda p: pl[stat].get(p, np.nan) if stat in pl else np.nan
+        grp.sort(key=lambda p: -(val(p) if pd.notna(val(p)) else -1))
+        rows = []
+        for p in grp:
+            v, gl = val(p), (pl.games_left.get(p, np.nan) if "games_left" in pl else np.nan)
+            right = (f"{v:.0f} {slab}" if pd.notna(v) else "—") + (f" · {gl:.0f} gp" if pd.notna(gl) else "")
+            tags = []
+            inj = tbl.injury.get(p, "")
+            if inj:
+                tags.append(("inj", {"O": "Out", "IR": "IR", "D": "Doubtful", "Q": "Quest."}.get(inj, inj)))
+            share = starts_.get(p, games_.get(p, 1.0))
+            if share < 0.999:
+                tags.append(("ov", f"{share:.0%} of games"))
+            pos_ = tbl.pos.get(p, "M")
+            if len(poss) > 1 or natural.get(p, pos_) != pos_:
+                tags.append(("ov" if natural.get(p, pos_) != pos_ else "", f"{natural.get(p, pos_)}→{pos_}"
+                             if natural.get(p, pos_) != pos_ else pos_))
+            rows.append(_lu_row(str(tbl.name.get(p, p)), right, tags))
+        n = f"{len(grp)}/{want}" if want else str(len(grp))
+        cols.append(f'<div class="lu-col"><h5><span>{lab}</span><span>{n}</span></h5>'
+                    + ("".join(rows) or '<div class="empty">None</div>') + "</div>")
+    return ui.CSS + LU_CSS + '<div class="lu-depth">' + "".join(cols) + "</div>"
+
+
 def _n_season_ov(ov: dict) -> int:
     return (sum(len(v) for v in (ov.get("team") or {}).values()) + len(ov.get("moves") or {}) +
             len(ov.get("depth") or {}) + len(ov.get("games") or {}) + len(ov.get("rating") or {}) +
@@ -2864,6 +2897,7 @@ def teams_body(sp, T: pd.DataFrame, as_of: str, year: int, ov: dict):
 
     # ---- depth chart: one board, active / position per player, live position counts
     with t_depth:
+        st.html(team_groups_html(ids, tbl, pl, games_, starts_, natural))
         field_pos = [p for p in S.POS_SHAPE if p != "G"]
         pool = [p for p in dict.fromkeys(list(roster.index) + ids) if tbl.pos.get(p) != "G"]
         dkey = f"sov_depth_{team_}"
