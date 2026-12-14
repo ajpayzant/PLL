@@ -42,6 +42,30 @@ CFG = {"PAR/g": st.column_config.NumberColumn(format="%+.2f", help="Points added
        **{v: st.column_config.NumberColumn(format="%+.2f") for v in COMP.values()},
        "Rank": st.column_config.NumberColumn(format="%d"), "Pos rank": st.column_config.NumberColumn(format="%d")}
 
+def _cards(d: pd.DataFrame, sub) -> None:
+    """Photo cards for the top of a board (st.metric truncated names at seven columns).
+    One position picked: its top 3. Several: the best at each. `sub(row)` is the line under the name."""
+    if d.empty:
+        return
+    if d.pos.nunique() == 1:
+        top = d.head(3).assign(label=[f"#{i} {POS_NAME[p_]}" for i, p_ in enumerate(d.head(3).pos, 1)])
+    else:
+        top = d.groupby("pos").head(1).set_index("pos")
+        top = top.reindex([p for p in POS_NAME if p in top.index]).reset_index()
+        top["label"] = "Best " + top.pos.map(POS_NAME)
+    people._css()
+    cols = st.columns(len(top))
+    for col, (_, r) in zip(cols, top.iterrows()):
+        col.markdown(
+            f"<div class='stat-card' style='text-align:center;padding:10px 6px'>"
+            f"<div class='stat-label'>{r.label}</div>"
+            f"<div style='display:flex;justify-content:center;margin:6px 0'>"
+            f"{people.photo_html(r.player_id, r['name'], True)}</div>"
+            f"<div style='font-weight:700;font-size:.92rem;line-height:1.2'>{r['name']}</div>"
+            f"<div class='stat-sub'>{sub(r)}</div></div>",
+            unsafe_allow_html=True)
+
+
 if board_tab.open:
     with board_tab:
         c = st.columns([1, 2.6, 1, 1.2])
@@ -59,27 +83,7 @@ if board_tab.open:
         d = d[d.ranked & d.pos.isin(pos or list(POS_NAME))]
         d = d.sort_values("par_rep" if sort == "PAR/g" else "par_total", ascending=False)
 
-        if len(d):
-            # Photo cards rather than st.metric, which truncated names ("Michael S...") at seven columns.
-            # One position picked: its top 3. Several: the best at each.
-            one = d.pos.nunique() == 1
-            if one:
-                top = d.head(3).assign(label=[f"#{i} {POS_NAME[p_]}" for i, p_ in enumerate(d.head(3).pos, 1)])
-            else:
-                top = d.groupby("pos").head(1).set_index("pos")
-                top = top.reindex([p for p in POS_NAME if p in top.index]).reset_index()
-                top["label"] = "Best " + top.pos.map(POS_NAME)
-            people._css()
-            cols = st.columns(len(top))
-            for col, (_, r) in zip(cols, top.iterrows()):
-                col.markdown(
-                    f"<div class='stat-card' style='text-align:center;padding:10px 6px'>"
-                    f"<div class='stat-label'>{r.label}</div>"
-                    f"<div style='display:flex;justify-content:center;margin:6px 0'>"
-                    f"{people.photo_html(r.player_id, r['name'], True)}</div>"
-                    f"<div style='font-weight:700;font-size:.92rem;line-height:1.2'>{r['name']}</div>"
-                    f"<div class='stat-sub'>{r.team} · {r.par_rep:+.2f} PAR/g</div></div>",
-                    unsafe_allow_html=True)
+        _cards(d, lambda r: f"{r.team} · {r.par_rep:+.2f} PAR/g")
 
         show = ["overall_rank", "pos_rank", "name", "team", "pos", "games", "par_rep", "par_total"] + list(COMP)
         st.dataframe(_fmt(d[show]), hide_index=True, width="stretch", height=560, column_config=CFG)
@@ -163,6 +167,7 @@ if career_tab.open:
         d = career[(career.games >= min_g) & career.pos.isin(pos or list(POS_NAME))]
         d = d.sort_values("par_total" if sort == "PAR total" else "par_rep", ascending=False)
         d = d.assign(overall_rank=range(1, len(d) + 1))
+        _cards(d, lambda r: f"{int(r.games)} games · {r.par_total:+.1f} PAR · {r.par_rep:+.2f}/g")
         st.dataframe(_fmt(d[["overall_rank", "name", "team", "pos", "games", "par_rep", "par_total"] + list(COMP)]),
                      hide_index=True, width="stretch", height=600, column_config=CFG)
         st.caption(f"Box-score seasons {int(min(seasons))}-{int(max(seasons))}. Team = most recent.")
