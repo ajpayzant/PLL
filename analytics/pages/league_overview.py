@@ -32,6 +32,7 @@ from analytics import metrics as M
 from analytics import page as P
 from analytics import ui
 from analytics.db import query_df, schedule_display_table, table_exists
+from pll import brand
 from pll import ui as pui
 
 ctx = P.init_page(
@@ -144,7 +145,7 @@ gp = st_["games"].replace(0, np.nan)
 faced = (st_.get("saves") + st_.get("goals_against")).replace(0, np.nan)
 sf, sa = st_["scores"], st_["scores_against"]
 table = pd.DataFrame({
-    "Team": st_["team_name"], "GP": st_["games"].astype("Int64"), "W": st_["wins"].astype("Int64"),
+    " ": st_["team_id"].map(brand.LOGO), "Team": st_["team_name"], "GP": st_["games"].astype("Int64"), "W": st_["wins"].astype("Int64"),
     "L": st_["losses"].astype("Int64"),
     "W%": st_["win_pct"], "Scores": sf.astype("Int64"), "Allowed": sa.astype("Int64"), "Diff": (sf - sa).astype("Int64"),
     "Diff/G": (sf - sa) / gp,
@@ -160,7 +161,7 @@ table = pd.DataFrame({
 table = table.sort_values(["W%", "Diff/G"], ascending=False).reset_index(drop=True)
 pct = st.column_config.NumberColumn(format="percent")
 st.dataframe(table, hide_index=True, width="stretch", height=35 * (len(table) + 1) + 3, column_config={
-    "W%": pct, "Exp W%": pct, "Shot %": pct, "Save %": pct, "Faceoff %": pct, "Man-up %": pct, "Man-down %": pct,
+    " ": brand.logo_column(width=32, pinned=True), "W%": pct, "Exp W%": pct, "Shot %": pct, "Save %": pct, "Faceoff %": pct, "Man-up %": pct, "Man-down %": pct,
     "Diff": st.column_config.NumberColumn(format="%+d"), "Diff/G": st.column_config.NumberColumn(format="%+.2f"),
     "Penalties/G": st.column_config.NumberColumn(format="%.1f")})
 st.caption("Scores count a two-point goal as two. Save % = saves / (saves + goals against). "

@@ -70,6 +70,7 @@ from analytics import page as P
 from analytics import roles
 from analytics import segments
 from analytics import ui
+from pll import brand
 from analytics.db import query_df
 
 ctx = P.init_page(
@@ -740,6 +741,7 @@ else:
                    "on caused turnovers.")
 
     out = pd.DataFrame({
+        " ": board.team_names.astype(str).str.split(",").str[-1].str.strip().map(brand.logo_url),
         "Player": board.full_name, "Pos": board.position, "Team": board.team_names, "GP": board.games.astype("Int64"),
         "CT": board.caused_turnovers.astype("Int64"), "CT/G": board.caused_turnovers_per_game,
         "GB": board.ground_balls.astype("Int64"), "GB/G": board.ground_balls_per_game,
@@ -749,7 +751,7 @@ else:
         "Pen/G": board.num_penalties_per_game, "PIM": board.pim,
         "PAR/g": board.par_rep, "Takeaway value/g": board.c_ct + board.c_gb, "Team defence/g": board.c_def})
     f2 = st.column_config.NumberColumn(format="%.2f")
-    st.dataframe(out, hide_index=True, width="stretch", height=480, column_config={
+    st.dataframe(out, hide_index=True, width="stretch", height=480, column_config={" ": brand.logo_column(width=32, pinned=True),
         "CT/G": f2, "GB/G": f2, "TO/G": f2, "CT per TO": f2, "Pen/G": f2,
         "PIM": st.column_config.NumberColumn(format="%.1f"),
         "PAR/g": st.column_config.NumberColumn(format="%+.2f"),

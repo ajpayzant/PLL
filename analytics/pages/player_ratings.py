@@ -13,6 +13,7 @@ import pandas as pd
 import streamlit as st
 
 from analytics import page as P
+from pll import brand
 from analytics import people
 from analytics import pbp
 from pll import ratings as R
@@ -31,13 +32,17 @@ board_tab, player_tab, career_tab, method_tab = st.tabs(
 
 
 def _fmt(d: pd.DataFrame) -> pd.DataFrame:
+    d = d.copy()
+    if "team" in d:
+        d.insert(0, " ", d.team.astype(str).str.split("/").str[-1].map(brand.LOGO))
     out = d.rename(columns={"overall_rank": "Rank", "pos_rank": "Pos rank", "name": "Player", "team": "Team",
                             "pos": "Pos", "games": "GP", "par_rep": "PAR/g", "par_total": "PAR total",
                             "par_g": "Value/g", **COMP})
     return out
 
 
-CFG = {"PAR/g": st.column_config.NumberColumn(format="%+.2f", help="Points added per game above replacement"),
+CFG = {" ": brand.logo_column(width=32, pinned=True),
+       "PAR/g": st.column_config.NumberColumn(format="%+.2f", help="Points added per game above replacement"),
        "PAR total": st.column_config.NumberColumn(format="%+.1f", help="PAR/g x games played"),
        **{v: st.column_config.NumberColumn(format="%+.2f") for v in COMP.values()},
        "Rank": st.column_config.NumberColumn(format="%d"), "Pos rank": st.column_config.NumberColumn(format="%d")}
@@ -83,7 +88,7 @@ if board_tab.open:
         d = d[d.ranked & d.pos.isin(pos or list(POS_NAME))]
         d = d.sort_values("par_rep" if sort == "PAR/g" else "par_total", ascending=False)
 
-        _cards(d, lambda r: f"{r.team} · {r.par_rep:+.2f} PAR/g")
+        _cards(d, lambda r: f"{brand.logo(str(r.team).split('/')[-1], 14)} {r.team} · {r.par_rep:+.2f} PAR/g")
 
         show = ["overall_rank", "pos_rank", "name", "team", "pos", "games", "par_rep", "par_total"] + list(COMP)
         st.dataframe(_fmt(d[show]), hide_index=True, width="stretch", height=560, column_config=CFG)
@@ -167,7 +172,8 @@ if career_tab.open:
         d = career[(career.games >= min_g) & career.pos.isin(pos or list(POS_NAME))]
         d = d.sort_values("par_total" if sort == "PAR total" else "par_rep", ascending=False)
         d = d.assign(overall_rank=range(1, len(d) + 1))
-        _cards(d, lambda r: f"{int(r.games)} games · {r.par_total:+.1f} PAR · {r.par_rep:+.2f}/g")
+        _cards(d, lambda r: f"{brand.logo(str(r.team).split('/')[-1], 14)} {int(r.games)} games · "
+                            f"{r.par_total:+.1f} PAR · {r.par_rep:+.2f}/g")
         st.dataframe(_fmt(d[["overall_rank", "name", "team", "pos", "games", "par_rep", "par_total"] + list(COMP)]),
                      hide_index=True, width="stretch", height=600, column_config=CFG)
         st.caption(f"Box-score seasons {int(min(seasons))}-{int(max(seasons))}. Team = most recent.")

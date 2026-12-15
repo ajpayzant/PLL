@@ -13,6 +13,7 @@ from analytics import pbp, people
 from analytics import segments
 from analytics import ui
 from analytics.db import query_df, schedule_display_table, startup_counts
+from pll import brand
 
 ctx = P.init_page(
     "PLL Analytics",
@@ -95,6 +96,7 @@ if len(teams):
                     str(top.get("team_name", "—")) if top is not None else "—",
                     sub=(f"{M.label(metric)} "
                          f"{M.format_value(metric, top.get(metric) if top is not None else np.nan)}"),
+                    team=top.get("team_id") if top is not None else None,
                 )
 
 # ============================================================
@@ -107,10 +109,11 @@ if season is not None and len(final_game):
     g = final_game.iloc[-1]
     won_home = g.home_score > g.away_score
     champ, loser = (g.home_team_name, g.away_team_name) if won_home else (g.away_team_name, g.home_team_name)
+    champ_id = g.home_team_id if won_home else g.away_team_id
     hi, lo = int(max(g.home_score, g.away_score)), int(min(g.home_score, g.away_score))
     st.markdown(
         f"<div class='stat-card' style='margin:.4rem 0 1rem 0'><div class='stat-label'>{season} PLL champion</div>"
-        f"<div class='stat-value'>🏆 {champ}</div><div class='stat-sub'>beat {loser} {hi}-{lo} on "
+        f"<div class='stat-value' style='display:flex;align-items:center;gap:10px'>{brand.logo(champ_id, 34)} {champ}</div><div class='stat-sub'>beat {loser} {hi}-{lo} on "
         f"{g.date:%b %d} at {g.venue}</div></div>", unsafe_allow_html=True)
 
 par_season_df = pbp.ratings()[0]
@@ -129,7 +132,8 @@ if season is not None and len(par_season_df):
                     f"<div class='stat-card' style='text-align:center'>"
                     f"<div style='display:flex;justify-content:center'>{people.photo_html(r.player_id, r.name, True)}"
                     f"</div><div class='stat-value' style='font-size:1.05rem;margin-top:6px'>{r.name}</div>"
-                    f"<div class='stat-sub'>{r.team} · {people.POS_NAME.get(r.pos, r.pos)}<br>"
+                    f"<div class='stat-sub'>{brand.logo(str(r.team).split('/')[-1], 14)} {r.team} · "
+                    f"{people.POS_NAME.get(r.pos, r.pos)}<br>"
                     f"<b>{r.par_rep:+.2f} PAR/g</b> · #{int(r.pos_rank)} {r.pos}</div></div>",
                     unsafe_allow_html=True)
         P.link_to("ratings", "Full player ratings →")
@@ -145,8 +149,8 @@ if season is not None and len(par_season_df):
         cols = st.columns(len(leaders))
         for col, (lab, key, _) in zip(cols, leaders):
             top = ps.sort_values(key, ascending=False).head(3)
-            lines = "".join(f"<div class='mini-line'>{i + 1}. {r.full_name} <span class='section-note'>"
-                            f"{r.teams}</span> <b style='float:right'>{int(getattr(r, key))}</b></div>"
+            lines = "".join(f"<div class='mini-line'>{i + 1}. {brand.logo(str(r.teams).split(',')[-1].strip(), 16)} "
+                            f"{r.full_name} <b style='float:right'>{int(getattr(r, key))}</b></div>"
                             for i, r in enumerate(top.itertuples()))
             col.markdown(f"<div class='mini-card'><div class='mini-title'>{lab}</div>{lines}</div>",
                          unsafe_allow_html=True)
@@ -178,9 +182,11 @@ if {"status_display", "game_date_guess"}.issubset(season_schedule.columns):
             kickoff = row.get("kickoff_local")
             when = "" if pd.isna(kickoff) else kickoff.strftime("%a %d %b, %H:%M %Z")
             slot[0].markdown(
-                f"**{row.get('away_team_name', '?')}** at "
-                f"**{row.get('home_team_name', '?')}**  \n"
-                f"<span class='section-note'>{when}</span>",
+                f"<div style='display:flex;align-items:center;gap:8px;flex-wrap:wrap'>"
+                f"{brand.logo(row.get('away_team_id') or row.get('away_team_name'), 26)}<b>{row.get('away_team_name', '?')}</b>"
+                f"<span class='section-note'>at</span>"
+                f"{brand.logo(row.get('home_team_id') or row.get('home_team_name'), 26)}<b>{row.get('home_team_name', '?')}</b>"
+                f"</div><span class='section-note'>{when}</span>",
                 unsafe_allow_html=True,
             )
             with slot[1]:

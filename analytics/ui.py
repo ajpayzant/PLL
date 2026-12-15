@@ -324,20 +324,24 @@ def section(title: str, note: str = "") -> None:
 
 
 def stat_card(label: str, value: str, sub: str | None = None,
-              tone: str | None = None) -> None:
+              tone: str | None = None, team=None) -> None:
     """
     A single KPI card. `tone` of "good"/"bad" colours the sub-line — used for
-    trend deltas and rank context.
+    trend deltas and rank context. `team` (id or name) puts its logo before the value.
     """
     sub_html = ""
     if sub:
         cls = f"stat-sub {tone}" if tone in {"good", "bad"} else "stat-sub"
         sub_html = f'<div class="{cls}">{escape(str(sub))}</div>'
+    lg = ""
+    if team is not None and not (isinstance(team, float) and np.isnan(team)):
+        from pll import brand
+        lg = brand.logo(team, 28) + " " if brand.logo_url(team) else ""
     st.markdown(
         f"""
         <div class="stat-card">
             <div class="stat-label">{escape(str(label))}</div>
-            <div class="stat-value">{escape(str(value))}</div>
+            <div class="stat-value" style="display:flex;align-items:center;gap:8px">{lg}{escape(str(value))}</div>
             {sub_html}
         </div>
         """,
@@ -612,11 +616,17 @@ def display_table(df: pd.DataFrame, height: int = 420, hide_cols=None,
     `highlight` names a column to colour-scale, using the metric's direction so
     green always means good. See prepare_display_df for `clean_schema`.
     """
+    logos = _team_logo_series(df)
     out, fmt_map = prepare_display_df(df, hide_cols=hide_cols, date_cols=date_cols,
                                       max_cols=max_cols, clean_schema=clean_schema)
     if out is None or len(out) == 0:
         st.info(empty_message)
         return
+    cfg = {}
+    if logos is not None and " " not in out.columns:
+        from pll import brand
+        out.insert(0, " ", logos.to_numpy())
+        cfg[" "] = brand.logo_column(width=32, pinned=True)
 
     try:
         styler = (
@@ -638,9 +648,28 @@ def display_table(df: pd.DataFrame, height: int = 420, hide_cols=None,
                     subset=[label],
                     cmap="RdYlGn_r" if M.is_lower_better(highlight) else "RdYlGn",
                 )
-        st.dataframe(styler, width="stretch", hide_index=True, height=height)
+        st.dataframe(styler, width="stretch", hide_index=True, height=height, column_config=cfg)
     except Exception:
-        st.dataframe(_round_for_display(out, fmt_map), width="stretch", hide_index=True, height=height)
+        st.dataframe(_round_for_display(out, fmt_map), width="stretch", hide_index=True, height=height,
+                     column_config=cfg)
+
+
+TEAM_COLS = ("team_id", "team_name", "team", "teams", "team_names")
+
+
+def _team_logo_series(df: pd.DataFrame):
+    """Logo URL per row from the first team column with a known PLL team (last team for multi-team careers);
+    None when the table has no team column or a row mix (e.g. two-team schedule rows show no single logo)."""
+    if df is None or not len(df):
+        return None
+    from pll import brand
+    for c in TEAM_COLS:
+        if c in df.columns:
+            last = df[c].astype(str).str.split(r"[,/]").str[-1].str.strip()
+            urls = last.map(brand.logo_url)
+            if urls.notna().mean() >= 0.5:
+                return urls.reset_index(drop=True)
+    return None
 
 
 try:
